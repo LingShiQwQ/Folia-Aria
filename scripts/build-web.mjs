@@ -15,6 +15,7 @@ const AUDIO_MARKER = 'folia-ios-audio';
 const DIST = path.join(REF, 'dist');
 const OUT = path.join(REPO, 'app', 'web');
 const noSync = process.argv.includes('--no-sync');
+const fixtureMode = process.env.VITE_FOLIA_FIXTURE ?? '1';
 
 // 沙箱里 harness 注入的 GIT_CONFIG_COUNT 没有配套 KEY，git 会报
 // "missing config key GIT_CONFIG_KEY_0"，给子进程清掉。
@@ -336,7 +337,7 @@ step('3/6 类型检查');
     try {
         out = run(NPX, ['tsc', '--noEmit', '-p', 'tsconfig.json'], {
             cwd: REF,
-            env: cleanEnv({ VITE_FOLIA_FIXTURE: '1' }),
+            env: cleanEnv({ VITE_FOLIA_FIXTURE: fixtureMode }),
             encoding: 'utf8',
             maxBuffer: 64 * 1024 * 1024,
         });
@@ -356,7 +357,7 @@ step('3/6 类型检查');
 step('4/6 构建（ELECTRON=true 让 base 变相对路径）');
 run(NPM, ['run', 'build'], {
     cwd: REF,
-    env: cleanEnv({ ELECTRON: 'true', VITE_FOLIA_FIXTURE: '1' }),
+    env: cleanEnv({ ELECTRON: 'true', VITE_FOLIA_FIXTURE: fixtureMode }),
     stdio: 'inherit',
     maxBuffer: 64 * 1024 * 1024,
 });
@@ -383,7 +384,7 @@ const report = {
     builtAt: new Date().toISOString(),
     upstreamSha: PINNED_SHA,
     upstreamDirty: git(['status', '--porcelain']).split('\n').filter(Boolean).map((l) => l.slice(0, 60)),
-    env: { ELECTRON: 'true', VITE_FOLIA_FIXTURE: '1' },
+    env: { ELECTRON: 'true', VITE_FOLIA_FIXTURE: fixtureMode },
     webFiles: fileCount,
     webBytes: bytes,
     entry: 'index.html',
