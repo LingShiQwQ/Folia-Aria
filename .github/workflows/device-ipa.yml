@@ -1,10 +1,31 @@
 name: Build unsigned device IPA
 on:
   workflow_dispatch:
+    inputs:
+      layout:
+        description: 移动样式布局（sonnet = 首屏进上游曲库的预览样式）
+        type: choice
+        required: true
+        default: upstream
+        options:
+          - upstream
+          - sonnet
+      ipa_name:
+        description: 产物文件名（预览包单独命名，便于回退）
+        required: false
+        default: ''
+      build_number:
+        description: 覆盖 CFBundleVersion，同 app id 覆盖安装用
+        required: false
+        default: ''
   push:
     branches: [codex/device-ipa-handoff]
 permissions:
   contents: read
+env:
+  FOLIA_IOS_LAYOUT: ${{ inputs.layout || 'upstream' }}
+  FOLIA_IPA_NAME: ${{ inputs.ipa_name || 'Folia-unsigned.ipa' }}
+  FOLIA_IPA_BUILD: ${{ inputs.build_number || '' }}
 jobs:
   device:
     runs-on: macos-15
@@ -18,5 +39,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Folia-device-IPA
-          path: dist/Folia-unsigned.ipa
+          path: dist/*.ipa
           if-no-files-found: error

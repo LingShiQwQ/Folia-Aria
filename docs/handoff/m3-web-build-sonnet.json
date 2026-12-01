@@ -1,0 +1,53 @@
+{
+  "builtAt": "2026-12-01T18:12:02.590Z",
+  "upstreamSha": "a82d000d077e4731427bff895db5dc6b3c3c8c7b",
+  "upstreamDirty": [
+    "M index.html",
+    " M src/App.tsx",
+    " M src/components/FloatingPlayerControls.tsx",
+    " M src/index.tsx",
+    " M src/library/suites/grid/artist/ArtistGridInfoCutInPanel.t",
+    " M src/library/suites/grid/artist/ArtistGridView.tsx",
+    " M src/library/suites/grid/collection/GridView.tsx",
+    " M src/library/suites/grid/directory/GridMap.tsx",
+    " M src/library/suites/grid/home/DesktopGrid3DSurface.tsx",
+    " M src/services/localLibraryAvailability.ts",
+    " M src/services/localMusicService.ts",
+    " M src/types.ts",
+    "?? public/debug/",
+    "?? src/IosMusic.tsx",
+    "?? src/debug/",
+    "?? src/iosMusic.css",
+    "?? src/iosSonnet.css",
+    "?? src/services/iosAudioBridge.ts",
+    "?? src/services/iosLocalMusic.ts"
+  ],
+  "env": {
+    "ELECTRON": "true",
+    "VITE_FOLIA_FIXTURE": "0",
+    "VITE_FOLIA_IOS_LAYOUT": "sonnet"
+  },
+  "sonnetRef": "7bc025c19827cf8f8683cb6ec27b56c8b5639a47",
+  "webFiles": 1905,
+  "webBytes": 30090193,
+  "entry": "index.html",
+  "fixture": [
+    "debug/m2-sync.wav",
+    "debug/m2-sync.lrc"
+  ],
+  "serviceWorkerRemoved": true,
+  "layoutChecks": {
+    "previewCss": true,
+    "rootMarkerAssign": true,
+    "rootMarkerSelector": true,
+    "playerHitbox": true,
+    "playerLayer": true,
+    "cutInPanel": true,
+    "cutInCover": true,
+    "cutInScroll": true,
+    "cutInActions": true,
+    "cutInTitle": true,
+    "homeHeader": true,
+    "gridmapHeader": true
+  }
+}

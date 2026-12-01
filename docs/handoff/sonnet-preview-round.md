@@ -1,0 +1,46 @@
+# Sonnet 移动样式预览轮（2026-12-02）
+
+结论：预览布局已接通并可在真机上试用；不带参数时的构建仍是原来的移动端布局。本文件随本轮提交一起入库，`git log -1 --oneline` 即本轮仓库提交。
+
+## 生效值
+
+- 布局开关：`FOLIA_IOS_LAYOUT=sonnet`（缺省 `upstream`，其它值直接报错）。
+- 参照提交：https://github.com/Folia-CE/folia-sonnet/tree/7bc025c19827cf8f8683cb6ec27b56c8b5639a47 （`src/styles/androidPhoneFit.css`、`src/services/androidPhoneLayout.ts`、`src/services/phoneInsets.ts`）。
+- 上游 Web：`a82d000d077e4731427bff895db5dc6b3c3c8c7b`，由 `scripts/build-web.mjs` 打补丁。
+- 注意：上游播放主题里本来就有个叫 sonnet 的视觉主题（`sonnetTuning`、`sonnetDebug-*.js`），和这次移动端布局无关，别混淆。
+
+## 改了哪些文件
+
+- `overlay/iosSonnet.css`（新增）：全部规则挂在 `html[data-folia-ios-layout='sonnet']` 下，覆盖一律带 `!important`——上游 Tailwind 工具类是 (0,1,0)，而 bootstrap 分包的 CSS 比入口 CSS 后到，不能靠顺序取胜。
+- `scripts/build-web.mjs`：读 `FOLIA_IOS_LAYOUT`；sonnet 时把 `overlay/iosSonnet.css` 复制进上游检出并在 `src/index.tsx` 末尾追加带 `folia-ios-sonnet` 标记的块（导入 CSS + 设根标记：只在 Capacitor iOS 或 URL 带 `sonnet=1` 时生效）；注入 17 处 `data-*` 锚点；构建后校验 12 个标记必须落在产物里；第 1 步现在会把上游检出复位到干净的锁定提交再打补丁，补丁文本改动不会重复插入。
+- `scripts/build-device-ipa.sh`：新增 `FOLIA_IOS_LAYOUT` / `FOLIA_IPA_NAME` / `FOLIA_IPA_BUILD` 三个环境变量旋钮，打包脚本把布局值透传给 Web 构建，`SOURCE.txt` 记录布局、Sonnet 参照提交与构建号。
+- `.github/workflows/device-ipa.yml`：`workflow_dispatch` 输入 `layout`（upstream|sonnet）、`ipa_name`、`build_number`，产物路径改成 `dist/*.ipa`。
+
+## 预览模式的行为差异
+
+- 首屏直接进上游曲库，不再先进 `IosMusic` 独立首页（`mobileDevice` 在 sonnet 构建里折叠成 false，`.ios-return` 按钮隐藏），播放胶囊与歌词舞台沿用上游同一条路径。
+- 内容层在系统安全区内再留 12px 视觉边距（`--folia-ios-edge`），背景仍铺满；标题条、目录页头部、居中歌名条、右侧墙面工具、播放胶囊分别按 `env(safe-area-inset-*)` 让位。
+- 播放胶囊的整宽悬停层改为放行触摸，只有可见胶囊接收点击；胶囊整体抬到 home indicator 之上。
+- 矮屏（宽 ≤820px 或高 ≤520px）：专辑/艺术家侧栏收窄、封面缩到 64px、整块面板做单一滚动区，操作按钮贴底可达；歌单弹窗行距收紧；首页轮播上下留白从 96px 降到 20px。
+- 左下角有 `sonnet 预览` 小角标，用来一眼分辨装的是哪一版；负责人决定采用后可删。
+
+## Windows 侧验证
+
+- sonnet 构建：`tsc` 退出码 0、本次改动相关 0 行；产物 1905 个文件，12 个标记校验全部命中 → `docs/handoff/m3-web-build-sonnet.json`。
+- 浏览器实测 `http://127.0.0.1:5199/?sonnet=1`：角标出现、弹窗四边内缩，说明根标记与预览 CSS 都真的生效 → `docs/handoff/sonnet-preview-browser.png`（页面里「本地」页签未禁用，说明 Capacitor 本地库补丁仍在）。
+- 默认构建（不带 `FOLIA_IOS_LAYOUT`）：产物 1904 个文件，与上一轮基线一致，且产物里搜不到 `folia-ios-layout` / `--folia-ios-safe-top` / 角标文本 → `docs/handoff/m3-web-build.json`。
+
+## 打包与回退
+
+GitHub Actions → `Build unsigned device IPA` → Run workflow，输入 `layout=sonnet`、`ipa_name=Folia-sonnet-preview.ipa`、`build_number=3`；app id 仍是 `top.izuna.folia.ios`，负责人可覆盖安装并与上一版对比，旧布局包保留。重签仍由负责人侧完成。
+
+## 仍需真机确认（负责人）
+
+1. 松手前后：底部透明层是否不再拦截触摸、可见胶囊是否接得住点击。
+2. 胶囊是否高于 home indicator，且不挡列表最后一项。
+3. 横版矮屏下专辑/艺术家侧栏是否成为单一滚动区、最后一项与操作按钮是否可达。
+4. 歌单选择弹窗最后一项与「创建歌单」按钮在横版下是否可达。
+5. 标题与控件是否不再贴边；旋转后播放器是否不重建。
+6. 角标要不要保留。
+
+未开始：整目录导入、松手后音轨跳转延迟计时（`docs/移动端待解决问题.md`）。

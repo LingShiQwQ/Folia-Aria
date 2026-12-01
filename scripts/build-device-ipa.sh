@@ -4,6 +4,21 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 repo="$PWD"
 xcrun --sdk iphoneos --show-sdk-version
+
+# 移动样式布局：upstream（默认，IosMusic 首页）或 sonnet（首屏进上游曲库的预览样式）。
+# 预览包另给名字与构建号（同一 app id，覆盖安装即可回退到上一版）。
+ios_layout="${FOLIA_IOS_LAYOUT:-upstream}"
+case "$ios_layout" in
+  upstream | sonnet) ;;
+  *)
+    echo "FOLIA_IOS_LAYOUT 只接受 upstream 或 sonnet，收到：$ios_layout" >&2
+    exit 1
+    ;;
+esac
+sonnet_sha='7bc025c19827cf8f8683cb6ec27b56c8b5639a47'
+ipa_name="${FOLIA_IPA_NAME:-Folia-unsigned.ipa}"
+ipa_build="${FOLIA_IPA_BUILD:-}"
+
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -13,22 +28,29 @@ git -C "$FOLIA_WEB_REF" fetch --depth 1 https://github.com/chthollyphile/folia-m
 git -C "$FOLIA_WEB_REF" checkout -q --detach FETCH_HEAD
 npm ci
 (cd "$FOLIA_WEB_REF" && npm ci)
-VITE_FOLIA_FIXTURE=0 npm run web:build
+echo "移动样式布局: $ios_layout"
+VITE_FOLIA_FIXTURE=0 FOLIA_IOS_LAYOUT="$ios_layout" npm run web:build
 
+# 构建号覆盖只在给了 FOLIA_IPA_BUILD 时生效；macOS 自带 bash 3.2，空数组要这样展开。
+build_version=()
+[[ -n "$ipa_build" ]] && build_version=("CURRENT_PROJECT_VERSION=$ipa_build")
 xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release \
   -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$work/build" \
-  CODE_SIGNING_ALLOWED=NO build
+  CODE_SIGNING_ALLOWED=NO ${build_version[@]+"${build_version[@]}"} build
 
 app="$work/build/Build/Products/Release-iphoneos/App.app"
 platform="$(/usr/libexec/PlistBuddy -c 'Print :DTPlatformName' "$app/Info.plist")"
 [[ "$platform" == iphoneos ]]
 test -s "$app/public/index.html"
+bundled_build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")"
+echo "包内构建号: $bundled_build"
 mkdir "$work/Payload"
 ditto "$app" "$work/Payload/App.app"
 cp "$repo/LICENSE" "$work/Payload/App.app/LICENSE"
-printf 'Folia iOS source: https://github.com/LingShiQwQ/Folia-iOS/tree/%s\nUpstream Folia: https://github.com/chthollyphile/folia-major/tree/%s\n' \
-  "$(git rev-parse HEAD)" "$(git -C "$FOLIA_WEB_REF" rev-parse HEAD)" > "$work/Payload/App.app/SOURCE.txt"
-(cd "$work" && /usr/bin/zip -qry Folia-unsigned.ipa Payload)
-unzip -tq "$work/Folia-unsigned.ipa"
+printf 'Folia iOS source: https://github.com/LingShiQwQ/Folia-iOS/tree/%s\nUpstream Folia: https://github.com/chthollyphile/folia-major/tree/%s\nLayout: %s\nSonnet reference: https://github.com/Folia-CE/folia-sonnet/tree/%s\nBuild version: %s\n' \
+  "$(git rev-parse HEAD)" "$(git -C "$FOLIA_WEB_REF" rev-parse HEAD)" "$ios_layout" "$sonnet_sha" "$bundled_build" > "$work/Payload/App.app/SOURCE.txt"
+(cd "$work" && /usr/bin/zip -qry package.ipa Payload)
+unzip -tq "$work/package.ipa"
 mkdir -p "$repo/dist"
-mv "$work/Folia-unsigned.ipa" "$repo/dist/Folia-unsigned.ipa"
+mv "$work/package.ipa" "$repo/dist/$ipa_name"
+echo "产出: dist/$ipa_name"

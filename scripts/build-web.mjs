@@ -12,10 +12,22 @@ const REF = process.env.FOLIA_WEB_REF || 'D:\\Data\\Projects\\folia-web-referenc
 const PINNED_SHA = 'a82d000d077e4731427bff895db5dc6b3c3c8c7b';
 const HARNESS_MARKER = 'folia-ios-debug-harness';
 const AUDIO_MARKER = 'folia-ios-audio';
+const SONNET_MARKER = 'folia-ios-sonnet';
+// Sonnet 移动样式参照提交（Folia-CE/folia-sonnet），写进构建证据里方便回溯。
+const SONNET_SHA = '7bc025c19827cf8f8683cb6ec27b56c8b5639a47';
 const DIST = path.join(REF, 'dist');
 const OUT = path.join(REPO, 'app', 'web');
 const noSync = process.argv.includes('--no-sync');
 const fixtureMode = process.env.VITE_FOLIA_FIXTURE ?? '1';
+// 移动样式布局开关：upstream（默认，沿用现有 IosMusic 首页）或 sonnet
+// （首屏直接进上游曲库，套用 Sonnet 提交的移动密度与安全区做法）。
+// 只影响构建产物，运行时由 VITE_FOLIA_IOS_LAYOUT 决定。
+const iosLayout = (process.env.FOLIA_IOS_LAYOUT ?? 'upstream').trim().toLowerCase();
+if (iosLayout !== 'upstream' && iosLayout !== 'sonnet') {
+    throw new Error(`FOLIA_IOS_LAYOUT 只接受 upstream 或 sonnet，收到 ${process.env.FOLIA_IOS_LAYOUT}`);
+}
+const sonnetLayout = iosLayout === 'sonnet';
+let layoutChecks = null;
 
 // 沙箱里 harness 注入的 GIT_CONFIG_COUNT 没有配套 KEY，git 会报
 // "missing config key GIT_CONFIG_KEY_0"，给子进程清掉。
@@ -41,7 +53,16 @@ if (!fs.existsSync(REF)) throw new Error(`找不到上游检出 ${REF}`);
 step('1/6 核对锁定提交');
 const head = git(['rev-parse', 'HEAD']);
 if (head !== PINNED_SHA) throw new Error(`上游检出 HEAD=${head}，与锁定的 ${PINNED_SHA} 不一致`);
-console.log(`  HEAD ${head} ✓`);
+// 补丁全部从干净检出重建：先把上次构建留下的跟踪文件改动还原，避免换布局时
+// 旧补丁文本还在文件里导致重复插入。src/debug 与拷贝进去的 overlay 文件是未跟踪的，
+// 每次构建都会重新写入。
+const dirtyBefore = git(['status', '--porcelain']);
+if (dirtyBefore) {
+    git(['checkout', '--', '.']);
+    console.log(`  HEAD ${head} ✓（已还原 ${dirtyBefore.split('\n').filter(Boolean).length} 个上次构建的改动）`);
+} else {
+    console.log(`  HEAD ${head} ✓`);
+}
 
 step('2/6 写入测试素材与调试台');
 const publicDebug = path.join(REF, 'public', 'debug');
@@ -70,8 +91,14 @@ function stripMarkerBlock(content, marker) {
 }
 entry = stripMarkerBlock(entry, HARNESS_MARKER);
 entry = stripMarkerBlock(entry, AUDIO_MARKER);
+entry = stripMarkerBlock(entry, SONNET_MARKER);
 const patch = `\n// ${HARNESS_MARKER}:begin 第三步验收调试台，只在 VITE_FOLIA_FIXTURE=1 时装载。\nif (import.meta.env.VITE_FOLIA_FIXTURE === '1') {\n    // 首启会弹版本更新、播放入口选择、凝彩引导，都会挡住舞台：在 bootstrap 求值前标记为已看过。\n    localStorage.setItem('folia_last_seen_guide_version', '0.8.2');\n    localStorage.setItem('folia_last_seen_ponder_onboarding_version', '0.8.2');\n    localStorage.setItem('playback_entry_view_chosen', 'true');\n    localStorage.setItem('playback_entry_view', 'player');\n    localStorage.setItem('library_suite_prompt_seen', 'true');\n    localStorage.setItem('folia_local_folder_access_checked', 'true');\n    localStorage.setItem('visualizer_mode', 'classic');\n    void import('./debug/foliaIosHarness').then((m) => m.installFoliaDebugHarness());\n}\n// ${HARNESS_MARKER}:end\n` + `\n// ${AUDIO_MARKER}:begin iOS 系统音频桥：检测到原生插件才装载，浏览器里零影响。\nif ((window as unknown as { Capacitor?: { Plugins?: Record<string, unknown> } }).Capacitor?.Plugins?.FoliaAudio) {\n    void import('./services/iosAudioBridge').then((m) => m.installIosAudioBridge());\n}\n// ${AUDIO_MARKER}:end\n`;
-fs.writeFileSync(entryPath, entry + patch, 'utf8');
+// Sonnet 预览样式块：只有 FOLIA_IOS_LAYOUT=sonnet 的构建才有这一段；CSS 静态导入排在
+// bootstrap 动态导入之前，标记在 React 挂载前写好。浏览器里可用 ?sonnet=1 自查样式。
+const sonnetPatch = sonnetLayout
+    ? `\n// ${SONNET_MARKER}:begin Sonnet 移动样式预览（构建参数 FOLIA_IOS_LAYOUT=sonnet）。\nimport './iosSonnet.css';\nif (import.meta.env.VITE_FOLIA_IOS_LAYOUT === 'sonnet' && (window.location.search.includes('sonnet=1') || (window as unknown as { Capacitor?: { getPlatform?: () => string } }).Capacitor?.getPlatform?.() === 'ios')) {\n    document.documentElement.dataset.foliaIosLayout = 'sonnet';\n}\n// ${SONNET_MARKER}:end\n`
+    : '';
+fs.writeFileSync(entryPath, entry + patch + sonnetPatch, 'utf8');
 console.log(`  public/debug/{m2-sync.wav,m2-sync.lrc} + src/debug/foliaIosHarness.tsx ✓`);
 
 // WKWebView 里 fetch('/debug/...') 返回 HTTP 0（包内静态资源走自定义 scheme，不是 http），
@@ -326,6 +353,8 @@ applyIosEdits('src/services/localMusicService.ts', SERVICE_EDITS);
 for (const name of ['IosMusic.tsx', 'iosMusic.css']) {
     fs.copyFileSync(path.join(REPO, 'overlay', name), path.join(REF, 'src', name));
 }
+if (sonnetLayout) fs.copyFileSync(path.join(REPO, 'overlay', 'iosSonnet.css'), path.join(REF, 'src', 'iosSonnet.css'));
+else fs.rmSync(path.join(REF, 'src', 'iosSonnet.css'), { force: true });
 function replaceMobileAnchor(file, before, after) {
     const target = path.join(REF, file);
     const source = fs.readFileSync(target, 'utf8').replace(/\r\n/g, '\n');
@@ -337,7 +366,9 @@ replaceMobileAnchor('src/services/localLibraryAvailability.ts', '  if (window.el
     '  if ((window as Window & { Capacitor?: { Plugins?: { FoliaLocal?: { pickAudio?: unknown } } } }).Capacitor?.Plugins?.FoliaLocal?.pickAudio) return { supported: true, reason: null };\n  if (window.electron)');
 replaceMobileAnchor('src/App.tsx', 'export default function App() {', `import IosMusic from './IosMusic';
 export default function App() {
-    const mobileDevice = import.meta.env.VITE_FOLIA_FIXTURE !== '1' && (window as Window & { Capacitor?: { getPlatform?: () => string } }).Capacitor?.getPlatform?.() === 'ios';
+    // sonnet 预览模式：首屏直接进上游曲库，播放条与返回路径都走上游那套；IosMusic 首页只在默认布局里出现。
+    const iosSonnetPreview = import.meta.env.VITE_FOLIA_IOS_LAYOUT === 'sonnet';
+    const mobileDevice = !iosSonnetPreview && import.meta.env.VITE_FOLIA_FIXTURE !== '1' && (window as Window & { Capacitor?: { getPlatform?: () => string } }).Capacitor?.getPlatform?.() === 'ios';
     const [fullInterface, setFullInterface] = useState(false);`);
 replaceMobileAnchor('src/App.tsx', '            <WallToolsDockHost host={wallToolsHost}>', `            {mobileDevice && !fullInterface ? (
                 <IosMusic songs={localSongs} song={displaySong} playing={displayPlayerState === PlayerState.PLAYING}
@@ -356,6 +387,49 @@ replaceMobileAnchor('src/App.tsx', '            <WallToolsDockHost host={wallToo
             <WallToolsDockHost host={wallToolsHost}>`);
 replaceMobileAnchor('src/App.tsx', '        </AppShell>', '            </>}\n        </AppShell>');
 replaceMobileAnchor('index.html', 'width=device-width, initial-scale=1.0', 'width=device-width, initial-scale=1.0, viewport-fit=cover');
+
+// 样式锚点：Sonnet 那份 androidPhoneFit.css 靠 data-* 定位控件，锁定上游里大多没有这些属性，
+// 照抄选择器会静默失效。这里只在目标组件的目标节点上补标记，默认布局里没有对应规则，等于惰性。
+// 播放条：命中层（整宽、吃掉点击）与定位层（framer-motion 写 bottom，靠 margin-bottom 抬离主屏指示条）。
+replaceMobileAnchor('src/components/FloatingPlayerControls.tsx', 'style={{ bottom: bottomBarBottomPx }}',
+    'data-folia-player-bar-layer="position" style={{ bottom: bottomBarBottomPx }}');
+replaceMobileAnchor('src/components/FloatingPlayerControls.tsx', 'className="pointer-events-auto relative w-full flex justify-center"',
+    'data-folia-player-bar-hitbox-host="true" className="pointer-events-auto relative w-full flex justify-center"');
+// 集合页：侧切面板 / 封面 / 内层滚动 / 操作区 / 悬浮标题钮。
+replaceMobileAnchor('src/library/suites/grid/collection/GridView.tsx', 'className="absolute left-6 top-24 w-80 rounded-3xl z-[80] overflow-y-auto overscroll-contain hide-scrollbar flex flex-col p-6 shadow-2xl border backdrop-blur-2xl pointer-events-auto theme-glass-panel"',
+    'data-folia-cut-in-panel="true" className="absolute left-6 top-24 w-80 rounded-3xl z-[80] overflow-y-auto overscroll-contain hide-scrollbar flex flex-col p-6 shadow-2xl border backdrop-blur-2xl pointer-events-auto theme-glass-panel"');
+replaceMobileAnchor('src/library/suites/grid/collection/GridView.tsx', 'className="w-full aspect-square rounded-2xl overflow-hidden shadow-lg mb-4 bg-zinc-800/20 relative shrink-0"',
+    'data-folia-cut-in-cover="true" className="w-full aspect-square rounded-2xl overflow-hidden shadow-lg mb-4 bg-zinc-800/20 relative shrink-0"');
+replaceMobileAnchor('src/library/suites/grid/collection/GridView.tsx', 'className="min-h-0 flex-1 overflow-y-auto overscroll-contain custom-scrollbar pr-1 space-y-4 text-left min-w-0"',
+    'data-folia-cut-in-scroll="true" className="min-h-0 flex-1 overflow-y-auto overscroll-contain custom-scrollbar pr-1 space-y-4 text-left min-w-0"');
+replaceMobileAnchor('src/library/suites/grid/collection/GridView.tsx', 'className="space-y-2 mt-4 pt-4 border-t shrink-0"',
+    'data-folia-cut-in-actions="true" className="space-y-2 mt-4 pt-4 border-t shrink-0"');
+replaceMobileAnchor('src/library/suites/grid/collection/GridView.tsx', 'className={`group/grid-title absolute left-1/2 top-5',
+    'data-folia-cut-in-title="true" className={`group/grid-title absolute left-1/2 top-5');
+// 目录页：顶部玻璃头 / 侧切面板 / 封面 / 操作区。
+replaceMobileAnchor('src/library/suites/grid/directory/GridMap.tsx', 'className="absolute top-0 left-0 right-0 flex items-center justify-between px-6 py-5 z-[70] bg-gradient-to-b from-black/10 to-transparent"',
+    'data-folia-gridmap-header="true" className="absolute top-0 left-0 right-0 flex items-center justify-between px-6 py-5 z-[70] bg-gradient-to-b from-black/10 to-transparent"');
+replaceMobileAnchor('src/library/suites/grid/directory/GridMap.tsx', 'className="absolute left-6 top-24 w-80 rounded-3xl z-[80] flex flex-col p-6 shadow-2xl border backdrop-blur-2xl pointer-events-auto theme-glass-panel"',
+    'data-folia-cut-in-panel="true" className="absolute left-6 top-24 w-80 rounded-3xl z-[80] flex flex-col p-6 shadow-2xl border backdrop-blur-2xl pointer-events-auto theme-glass-panel"');
+replaceMobileAnchor('src/library/suites/grid/directory/GridMap.tsx', 'className="relative mb-4 aspect-square shrink-0 overflow-hidden rounded-2xl shadow-lg"',
+    'data-folia-cut-in-cover="true" className="relative mb-4 aspect-square shrink-0 overflow-hidden rounded-2xl shadow-lg"');
+replaceMobileAnchor('src/library/suites/grid/directory/GridMap.tsx', 'className="mt-auto space-y-2 border-t pt-4"',
+    'data-folia-cut-in-actions="true" className="mt-auto space-y-2 border-t pt-4"');
+// 艺人页：侧切面板 / 封面 / 内层滚动 / 操作区 / 悬浮标题钮。
+replaceMobileAnchor('src/library/suites/grid/artist/ArtistGridInfoCutInPanel.tsx', 'className="absolute left-6 top-24 z-[80] flex w-80 flex-col overflow-y-auto rounded-3xl border p-6 shadow-2xl backdrop-blur-2xl pointer-events-auto theme-glass-panel"',
+    'data-folia-cut-in-panel="true" className="absolute left-6 top-24 z-[80] flex w-80 flex-col overflow-y-auto rounded-3xl border p-6 shadow-2xl backdrop-blur-2xl pointer-events-auto theme-glass-panel"');
+replaceMobileAnchor('src/library/suites/grid/artist/ArtistGridInfoCutInPanel.tsx', 'className="relative mb-4 aspect-square w-full shrink-0 overflow-hidden rounded-2xl bg-zinc-800/20 shadow-lg"',
+    'data-folia-cut-in-cover="true" className="relative mb-4 aspect-square w-full shrink-0 overflow-hidden rounded-2xl bg-zinc-800/20 shadow-lg"');
+replaceMobileAnchor('src/library/suites/grid/artist/ArtistGridInfoCutInPanel.tsx', 'className="min-h-0 flex-1 space-y-3 overflow-y-auto text-left custom-scrollbar"',
+    'data-folia-cut-in-scroll="true" className="min-h-0 flex-1 space-y-3 overflow-y-auto text-left custom-scrollbar"');
+replaceMobileAnchor('src/library/suites/grid/artist/ArtistGridInfoCutInPanel.tsx', 'className="mt-4 border-t pt-4"',
+    'data-folia-cut-in-actions="true" className="mt-4 border-t pt-4"');
+replaceMobileAnchor('src/library/suites/grid/artist/ArtistGridView.tsx', 'className="group/grid-title absolute left-1/2 top-5',
+    'data-folia-cut-in-title="true" className="group/grid-title absolute left-1/2 top-5');
+// 首页顶部控制行（标签 + 动作药丸）。
+replaceMobileAnchor('src/library/suites/grid/home/DesktopGrid3DSurface.tsx', 'className="pointer-events-none absolute inset-x-0 top-2 z-10"',
+    'data-folia-home-header="true" className="pointer-events-none absolute inset-x-0 top-2 z-10"');
+console.log(`  移动样式锚点标记 17 处 ✓`);
 console.log(`  src/services/iosLocalMusic.ts + 上游原生分支补丁 ✓`);
 
 // Windows 下 .cmd 垫片必须经 shell 启动，否则 spawnSync 报 EINVAL；macOS/Linux 没有 .cmd。
@@ -373,7 +447,7 @@ step('3/6 类型检查');
     try {
         out = run(NPX, ['tsc', '--noEmit', '-p', 'tsconfig.json'], {
             cwd: REF,
-            env: cleanEnv({ VITE_FOLIA_FIXTURE: fixtureMode }),
+            env: cleanEnv({ VITE_FOLIA_FIXTURE: fixtureMode, VITE_FOLIA_IOS_LAYOUT: iosLayout }),
             encoding: 'utf8',
             maxBuffer: 64 * 1024 * 1024,
         });
@@ -391,9 +465,10 @@ step('3/6 类型检查');
 }
 
 step('4/6 构建（ELECTRON=true 让 base 变相对路径）');
+console.log(`  移动样式布局: ${iosLayout}${sonnetLayout ? '（Sonnet 预览）' : ''}`);
 run(NPM, ['run', 'build'], {
     cwd: REF,
-    env: cleanEnv({ ELECTRON: 'true', VITE_FOLIA_FIXTURE: fixtureMode }),
+    env: cleanEnv({ ELECTRON: 'true', VITE_FOLIA_FIXTURE: fixtureMode, VITE_FOLIA_IOS_LAYOUT: iosLayout }),
     stdio: 'inherit',
     maxBuffer: 64 * 1024 * 1024,
 });
@@ -416,16 +491,57 @@ const fileCount = countFiles(OUT);
 const bytes = countBytes(OUT);
 console.log(`  app/web: ${fileCount} 个文件, ${(bytes / 1048576).toFixed(1)} MB`);
 
+// 校验：预览样式与它依赖的标记都进了产物。规则全部挂在 html[data-folia-ios-layout='sonnet'] 下，
+// 少一个标记就是一条静默失效的规则，所以这里逐个查。
+function walkFiles(dir, base = dir, out = []) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walkFiles(full, base, out);
+        else out.push(path.relative(base, full));
+    }
+    return out;
+}
+if (sonnetLayout) {
+    const tokens = {
+        previewCss: '--folia-ios-safe-top',
+        rootMarkerAssign: 'foliaIosLayout',
+        rootMarkerSelector: 'data-folia-ios-layout',
+        playerHitbox: 'data-folia-player-bar-hitbox-host',
+        playerLayer: 'data-folia-player-bar-layer',
+        cutInPanel: 'data-folia-cut-in-panel',
+        cutInCover: 'data-folia-cut-in-cover',
+        cutInScroll: 'data-folia-cut-in-scroll',
+        cutInActions: 'data-folia-cut-in-actions',
+        cutInTitle: 'data-folia-cut-in-title',
+        homeHeader: 'data-folia-home-header',
+        gridmapHeader: 'data-folia-gridmap-header',
+    };
+    const hits = Object.fromEntries(Object.keys(tokens).map((k) => [k, false]));
+    for (const rel of walkFiles(DIST)) {
+        if (!/\.(js|css|html)$/.test(rel)) continue;
+        const text = fs.readFileSync(path.join(DIST, rel), 'utf8');
+        for (const [key, token] of Object.entries(tokens)) {
+            if (!hits[key] && text.includes(token)) hits[key] = true;
+        }
+    }
+    const missing = Object.entries(hits).filter(([, ok]) => !ok).map(([key]) => key);
+    if (missing.length) throw new Error(`产物里缺少预览样式要用的标记: ${missing.join(', ')}`);
+    layoutChecks = hits;
+    console.log(`  校验：预览 CSS 与全部 ${Object.keys(tokens).length} 个标记都在产物里 ✓`);
+}
+
 const report = {
     builtAt: new Date().toISOString(),
     upstreamSha: PINNED_SHA,
     upstreamDirty: git(['status', '--porcelain']).split('\n').filter(Boolean).map((l) => l.slice(0, 60)),
-    env: { ELECTRON: 'true', VITE_FOLIA_FIXTURE: fixtureMode },
+    env: { ELECTRON: 'true', VITE_FOLIA_FIXTURE: fixtureMode, VITE_FOLIA_IOS_LAYOUT: iosLayout },
+    sonnetRef: SONNET_SHA,
     webFiles: fileCount,
     webBytes: bytes,
     entry: 'index.html',
     fixture: ['debug/m2-sync.wav', 'debug/m2-sync.lrc'],
     serviceWorkerRemoved: Boolean(swTag),
+    layoutChecks,
 };
 fs.mkdirSync(path.join(REPO, 'docs', 'handoff'), { recursive: true });
 fs.writeFileSync(path.join(REPO, 'docs', 'handoff', 'm3-web-build.json'), JSON.stringify(report, null, 2) + '\n', 'utf8');

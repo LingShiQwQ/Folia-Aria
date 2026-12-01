@@ -1,10 +1,16 @@
 {
-  "builtAt": "2026-12-01T14:06:12.244Z",
+  "builtAt": "2026-12-01T18:16:15.867Z",
   "upstreamSha": "a82d000d077e4731427bff895db5dc6b3c3c8c7b",
   "upstreamDirty": [
     "M index.html",
     " M src/App.tsx",
+    " M src/components/FloatingPlayerControls.tsx",
     " M src/index.tsx",
+    " M src/library/suites/grid/artist/ArtistGridInfoCutInPanel.t",
+    " M src/library/suites/grid/artist/ArtistGridView.tsx",
+    " M src/library/suites/grid/collection/GridView.tsx",
+    " M src/library/suites/grid/directory/GridMap.tsx",
+    " M src/library/suites/grid/home/DesktopGrid3DSurface.tsx",
     " M src/services/localLibraryAvailability.ts",
     " M src/services/localMusicService.ts",
     " M src/types.ts",
@@ -17,14 +23,17 @@
   ],
   "env": {
     "ELECTRON": "true",
-    "VITE_FOLIA_FIXTURE": "0"
+    "VITE_FOLIA_FIXTURE": "0",
+    "VITE_FOLIA_IOS_LAYOUT": "upstream"
   },
+  "sonnetRef": "7bc025c19827cf8f8683cb6ec27b56c8b5639a47",
   "webFiles": 1904,
-  "webBytes": 30089118,
+  "webBytes": 30089706,
   "entry": "index.html",
   "fixture": [
     "debug/m2-sync.wav",
     "debug/m2-sync.lrc"
   ],
-  "serviceWorkerRemoved": true
+  "serviceWorkerRemoved": true,
+  "layoutChecks": null
 }
