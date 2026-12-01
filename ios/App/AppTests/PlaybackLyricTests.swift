@@ -120,6 +120,51 @@ final class PlaybackLyricTests: XCTestCase {
         log("导入验收 PASS | 设备 \(UIDevice.current.name) | 方向 \(orientation) | \(libraryAgain) | \(playAgain)")
     }
 
+    /// 系统音频（HANDOFF「系统音频」）：后台音频会话、锁屏信息、遥控命令。
+    /// 模拟器点不到控制中心和锁屏，所以命令由原生 FoliaAudio.simulateCommand 发出——
+    /// 它与真实 MPRemoteCommandCenter 的 target 走同一条 dispatch，命令回到页面之后
+    /// 依旧由页面 200ms 采样判定写成读数。真机锁屏/控制中心的实际操作留给业主。
+    func testLockScreenMediaControls() throws {
+        currentTest = "系统音频"
+        let orientation = applyOrientation()
+        XCTAssertTrue(tapUntilState("debug-play", "paused=0", timeout: 25),
+                      "点了「播放测试曲」但 debug-state 始终没有 paused=0，测试曲没播起来")
+
+        // 后台音频会话 + 遥控命令注册 + Info.plist 的 UIBackgroundModes。
+        tapOp("debug-audio", readoutId: "debug-op-audio", readoutLabel: "系统音频")
+        let session = try waitForReadout(
+            "debug-op-audio",
+            "系统音频 结果:",
+            ["category=playback", "active=true", "commands=true", "background=[\"audio\"]"],
+            ["等待中", "未完成"],
+            timeout: 40
+        )
+        record("启动系统音频", session)
+
+        // 遥控暂停：命令绕一圈原生再回到页面，音轨必须真的停下来。
+        tapOp("debug-remote-pause", readoutId: "debug-op-remote", readoutLabel: "遥控")
+        let remotePause = try waitForReadout("debug-op-remote", "遥控 结果:", ["已生效暂停", "paused=1"], ["等待中", "未达成", "未完成"], timeout: 25)
+        record("遥控暂停", remotePause)
+
+        XCTAssertTrue(tapUntilState("debug-resume", "paused=0", timeout: 15), "点了「恢复」但 debug-state 没有 paused=0，没续播")
+
+        // 遥控拖动：命令带 positionTime，落到中段。
+        tapOp("debug-remote-seek", readoutId: "debug-op-remote", readoutLabel: "遥控")
+        let remoteSeek = try waitForReadout("debug-op-remote", "遥控 结果:", ["已生效拖到10秒"], ["等待中", "未达成", "未完成"], timeout: 25)
+        record("遥控拖动", remoteSeek)
+
+        // 锁屏信息：标题/进度/倍速由页面推给 MPNowPlayingInfoCenter，再读回来自检。
+        tapOp("debug-lockinfo", readoutId: "debug-op-lockinfo", readoutLabel: "锁屏信息")
+        let nowPlaying = try waitForReadout("debug-op-lockinfo", "锁屏信息 结果:", ["title=", "elapsed=", "rate="], ["等待中", "未完成"], timeout: 25)
+        record("锁屏信息", nowPlaying)
+        screenshot(named: "stage-audio-\(orientation)")
+
+        log("系统音频验收 | 方向 \(orientation) | \(session) | \(remotePause) | \(remoteSeek) | \(nowPlaying)")
+        XCTAssert(session.contains("commands=true"), "遥控命令没装进 MPRemoteCommandCenter: \(session)")
+        XCTAssert(remotePause.contains("paused=1"), "遥控暂停没落到音轨: \(remotePause)")
+        XCTAssert(remoteSeek.contains("中段"), "遥控拖动没落到中段歌词: \(remoteSeek)")
+    }
+
     /// xcodebuild 步骤的环境变量不会透传进模拟器里的测试进程（实测两台都读到空），
     /// 所以方向按设备 idiom 判定：iPhone 竖屏、iPad 横屏；FOLIA_ORIENT 仅在能读到时覆盖。
     private func applyOrientation() -> String {

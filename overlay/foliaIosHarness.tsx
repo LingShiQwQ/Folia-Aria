@@ -15,6 +15,9 @@
 //   #debug-op-import     导入 结果: 1 首 m2-sync.wav 时长=24000ms 歌词=有 ref=<沙盒文件名>
 //   #debug-op-library    曲库 结果: 1 首 原生=1 沙盒文件=2 歌词=有
 //   #debug-op-importplay 导入曲播放 结果: 起点 t=2.03 显示=起点 src=blob:…
+//   #debug-op-audio    系统音频 结果: category=playback active=true commands=true background=["audio"] mediaSession=…
+//   #debug-op-remote   遥控 结果: 已生效暂停 t=… paused=1 store=PAUSED | 已生效拖到10秒 … | 等待中 | 未达成 | 未完成
+//   #debug-op-lockinfo 锁屏信息 结果: title=… elapsed=… rate=1 interrupted=false 实际t=…
 // Windows 浏览器验收时加 `&mocknative=1`，用静态服务器当替身沙盒；真机上是 FoliaLocalPlugin。
 //
 // 它不重写歌词逻辑：灌进去之后，走的是上游自己的链路
@@ -39,6 +42,13 @@ import { findLatestActiveLineIndex } from '../utils/appPlaybackHelpers';
 import { getAudioFromLocalSong, importIosNativeLibrary } from '../services/localMusicService';
 import { readLocalSongs } from '../services/repositories/localSongRepository';
 import { isIosNativeRuntime, listNativeLibrary, type FoliaPickResult } from '../services/iosLocalMusic';
+import {
+    installIosAudioBridge,
+    nativeAudioStatus,
+    pushNowPlaying,
+    simulateNativeCommand,
+    startNativeAudio,
+} from '../services/iosAudioBridge';
 import { LRC_TEXT, WAV_BASE64 } from './fixtureData';
 
 const FIXTURE_AUDIO = '/debug/m2-sync.wav';
@@ -319,6 +329,10 @@ function mount(): void {
         ['debug-import', '导入测试曲到曲库', () => { void importFixtureToLibrary(); }],
         ['debug-library', '读曲库', () => { void readLibraryState(); }],
         ['debug-import-play', '播放导入曲', () => { void playImportedSong(); }],
+        [AUDIO_IDS.session, '启动系统音频', () => { void startSystemAudio(); }],
+        [AUDIO_IDS.remotePause, '模拟锁屏暂停', () => { void simulateRemote('pause'); }],
+        [AUDIO_IDS.remoteSeek, '模拟锁屏拖到10秒', () => { void simulateRemote('seek'); }],
+        [AUDIO_IDS.info, '读锁屏信息', () => { void readLockScreenInfo(); }],
     ];
     for (const [name, label, onClick] of buttons) {
         const b = document.createElement('button');
@@ -359,6 +373,13 @@ function mount(): void {
     for (const [name, placeholder] of Object.entries(IMPORT_PLACEHOLDERS)) {
         const row = document.createElement('div');
         row.id = IMPORT_READOUTS[name as keyof typeof IMPORT_READOUTS];
+        row.setAttribute('aria-label', placeholder);
+        row.style.cssText = rowStyle;
+        readouts.appendChild(row);
+    }
+    for (const [name, placeholder] of Object.entries(AUDIO_PLACEHOLDERS)) {
+        const row = document.createElement('div');
+        row.id = AUDIO_READOUTS[name as keyof typeof AUDIO_READOUTS];
         row.setAttribute('aria-label', placeholder);
         row.style.cssText = rowStyle;
         readouts.appendChild(row);
@@ -432,6 +453,7 @@ function mount(): void {
                 }
             }
             checkImportPlay(audio, t);
+            checkRemoteOp(audio, t);
         }
         setReadout('debug-checkpoints', `检查点 结果: ${CHECKPOINTS.map((sec) => `${sec}秒=${debug.checkpoints[String(sec)] ?? '未命中'}`).join(' ')}`);
         line.textContent = `${appLineText()} / ${currentLineText(audio ? audio.currentTime : 0)}`;
@@ -604,6 +626,87 @@ function checkImportPlay(audio: HTMLAudioElement, t: number): void {
     }
 }
 
+// ── 系统音频验收（HANDOFF「系统音频」）───────────────────────────────
+// 三条读数（同样持久 aria-label，Swift 按 `… 结果:` 定位）：
+//   #debug-op-audio    系统音频 结果: category=playback active=true commands=true background=["audio"] mediaSession=false
+//   #debug-op-remote   遥控 结果: 已生效暂停 t=… paused=1 store=PAUSED | 已生效拖到10秒 … | 等待中 | 未达成 | 未完成
+//   #debug-op-lockinfo 锁屏信息 结果: title=… elapsed=… rate=1 interrupted=false 实际t=…
+// 遥控命令走原生 MPRemoteCommandCenter → folia-remote-command 事件 → src/services/iosAudioBridge.ts
+// → 同一个 <audio>。模拟器点不到控制面板，所以用 FoliaAudio.simulateCommand 走同一条 dispatch，
+// 真机锁屏/控制中心的手动验证留给业主。
+const AUDIO_IDS = { session: 'debug-audio', remotePause: 'debug-remote-pause', remoteSeek: 'debug-remote-seek', info: 'debug-lockinfo' };
+const AUDIO_READOUTS = { session: 'debug-op-audio', remote: 'debug-op-remote', info: 'debug-op-lockinfo' };
+const AUDIO_PLACEHOLDERS = { session: '系统音频 结果: 等待中', remote: '遥控 结果: 等待中', info: '锁屏信息 结果: 等待中' };
+
+let audioBridge: (() => void) | null = null;
+let remoteOp: { kind: 'pause' | 'seek'; deadline: number } | null = null;
+
+async function startSystemAudio(): Promise<void> {
+    try {
+        audioBridge ??= await installIosAudioBridge();
+        const status = await startNativeAudio(false);
+        setReadout(
+            AUDIO_READOUTS.session,
+            `系统音频 结果: category=${status.category ?? '?'} active=${status.active ?? '?'} commands=${status.commandsInstalled ?? '?'} background=${JSON.stringify(status.backgroundMode ?? [])} mediaSession=${'mediaSession' in navigator}`,
+        );
+    } catch (error) {
+        setReadout(AUDIO_READOUTS.session, `系统音频 结果: 未完成 ${String(error)}`);
+    }
+}
+
+async function readLockScreenInfo(): Promise<void> {
+    try {
+        await pushNowPlaying();
+        const status = await nativeAudioStatus();
+        const audio = audioElement();
+        setReadout(
+            AUDIO_READOUTS.info,
+            `锁屏信息 结果: title=${status.nowPlayingTitle ?? '空'} elapsed=${(status.nowPlayingElapsed ?? 0).toFixed(2)} rate=${status.nowPlayingRate ?? 0} interrupted=${status.interrupted ?? '?'} 实际t=${(audio?.currentTime ?? 0).toFixed(2)}`,
+        );
+    } catch (error) {
+        setReadout(AUDIO_READOUTS.info, `锁屏信息 结果: 未完成 ${String(error)}`);
+    }
+}
+
+/** 发出遥控命令；成没成由 200ms 采样判定，Swift 只等读数。 */
+async function simulateRemote(kind: 'pause' | 'seek'): Promise<void> {
+    const audio = audioElement();
+    if (!audio) {
+        setReadout(AUDIO_READOUTS.remote, `遥控 结果: 未达成 ${kind === 'pause' ? '暂停' : '拖动'}时没有音轨`);
+        return;
+    }
+    if (kind === 'seek' && audio.paused) await audio.play().catch(() => undefined);
+    remoteOp = { kind, deadline: Date.now() + 8000 };
+    setReadout(AUDIO_READOUTS.remote, `遥控 结果: 等待中（发出 ${kind === 'pause' ? 'pause' : 'seek 10 秒'}）`);
+    try {
+        await simulateNativeCommand(kind === 'pause' ? 'pause' : 'seek', kind === 'seek' ? 10 : undefined);
+    } catch (error) {
+        remoteOp = null;
+        setReadout(AUDIO_READOUTS.remote, `遥控 结果: 未完成 ${String(error)}`);
+    }
+}
+
+function checkRemoteOp(audio: HTMLAudioElement, t: number): void {
+    if (!remoteOp) return;
+    const store = usePlaybackStore.getState().playerState;
+    if (remoteOp.kind === 'pause') {
+        if (audio.paused) {
+            setReadout(AUDIO_READOUTS.remote, `遥控 结果: 已生效暂停 t=${t.toFixed(2)} paused=1 store=${store}`);
+            remoteOp = null;
+            return;
+        }
+    } else if (Math.abs(t - 10) < 0.6 && segmentLineText(t).includes('中段')) {
+        setReadout(AUDIO_READOUTS.remote, `遥控 结果: 已生效拖到10秒 t=${t.toFixed(2)} 歌词=中段`);
+        remoteOp = null;
+        return;
+    }
+    if (Date.now() > remoteOp.deadline) {
+        const want = remoteOp.kind === 'pause' ? '暂停' : '拖到 10 秒并落在中段歌词';
+        setReadout(AUDIO_READOUTS.remote, `遥控 结果: 未达成 8 秒内没${want}（最后 t=${t.toFixed(2)} paused=${audio.paused ? 1 : 0}）`);
+        remoteOp = null;
+    }
+}
+
 function base64FromBytes(bytes: Uint8Array): string {
     let bin = '';
     const chunk = 8192;
@@ -660,6 +763,55 @@ function installMockNativePlugin(): void {
         };
     };
     void ensureSeed().catch(() => undefined);
+    // 替身系统音频：只验 JS 侧接线（事件派发、命令效果、读数格式）；
+    // MPNowPlayingInfoCenter/MPRemoteCommandCenter 的真实行为归模拟器验收。
+    const audioState = {
+        category: 'playback(mock)',
+        active: false,
+        sampleRate: 48000,
+        commandsInstalled: false,
+        interrupted: false,
+        startedAt: 0,
+        backgroundMode: ['audio'],
+        nowPlayingTitle: '',
+        nowPlayingElapsed: 0,
+        nowPlayingRate: 0,
+    };
+    const commandListeners: Array<(payload: never) => void> = [];
+    plugins.FoliaAudio = {
+        start: async () => {
+            audioState.active = true;
+            audioState.commandsInstalled = true;
+            audioState.startedAt = Date.now();
+            return { ...audioState };
+        },
+        update: async (options: Record<string, unknown>) => {
+            audioState.nowPlayingTitle = String(options.title ?? '');
+            audioState.nowPlayingElapsed = Number(options.elapsed ?? 0);
+            audioState.nowPlayingRate = Number(options.rate ?? 0);
+            return { ok: true, ...options };
+        },
+        stop: async () => {
+            audioState.active = false;
+            audioState.commandsInstalled = false;
+            audioState.nowPlayingTitle = '';
+            return { ok: true };
+        },
+        status: async () => ({ ...audioState }),
+        simulateCommand: async (options: { command: string; position?: number }) => {
+            for (const handler of commandListeners) handler(options as never);
+            return { sent: true, command: options.command, delivered: audioState.commandsInstalled };
+        },
+        addListener: async (event: string, handler: (payload: never) => void) => {
+            if (event === 'folia-remote-command') commandListeners.push(handler);
+            return {
+                remove: async () => {
+                    const at = commandListeners.indexOf(handler);
+                    if (at >= 0) commandListeners.splice(at, 1);
+                },
+            };
+        },
+    };
     plugins.FoliaLocal = {
         pickAudio: pickResult,
         importFixture: pickResult,

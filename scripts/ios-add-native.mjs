@@ -19,7 +19,8 @@ const APP_GROUP = '504EC3061FED79650016851F';
 // 新文件：文件名 →（文件引用 id，编译文件 id）
 const FILES = [
     { name: 'FoliaLocal.swift', ref: 'FA1200000000000000000001', build: 'FA1200000000000000000002' },
-    { name: 'FoliaBridgeViewController.swift', ref: 'FA1200000000000000000003', build: 'FA1200000000000000000004' }
+    { name: 'FoliaBridgeViewController.swift', ref: 'FA1200000000000000000003', build: 'FA1200000000000000000004' },
+    { name: 'FoliaAudio.swift', ref: 'FA1200000000000000000005', build: 'FA1200000000000000000006' }
 ];
 
 if (!fs.existsSync(pbxPath)) throw new Error(`找不到工程文件: ${pbxPath}`);

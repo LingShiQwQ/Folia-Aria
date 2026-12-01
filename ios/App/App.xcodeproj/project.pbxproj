@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		FA1200000000000000000006 /* FoliaAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1200000000000000000005 /* FoliaAudio.swift */; };
 		FA1200000000000000000004 /* FoliaBridgeViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1200000000000000000003 /* FoliaBridgeViewController.swift */; };
 		FA1200000000000000000002 /* FoliaLocal.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1200000000000000000001 /* FoliaLocal.swift */; };
 		FA1100000000000000000008 /* PlaybackLyricTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1100000000000000000007 /* PlaybackLyricTests.swift */; };
@@ -23,6 +24,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		FA1200000000000000000005 /* FoliaAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoliaAudio.swift; sourceTree = "<group>"; };
 		FA1200000000000000000003 /* FoliaBridgeViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoliaBridgeViewController.swift; sourceTree = "<group>"; };
 		FA1200000000000000000001 /* FoliaLocal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoliaLocal.swift; sourceTree = "<group>"; };
 		FA1100000000000000000002 /* AppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -88,6 +90,7 @@
 		504EC3061FED79650016851F /* App */ = {
 			isa = PBXGroup;
 			children = (
+				FA1200000000000000000005 /* FoliaAudio.swift */,
 				FA1200000000000000000003 /* FoliaBridgeViewController.swift */,
 				FA1200000000000000000001 /* FoliaLocal.swift */,
 				9575E846302683BC004C1ED7 /* CapacitorView.swift */,
@@ -240,6 +243,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FA1200000000000000000006 /* FoliaAudio.swift in Sources */,
 				FA1200000000000000000004 /* FoliaBridgeViewController.swift in Sources */,
 				FA1200000000000000000002 /* FoliaLocal.swift in Sources */,
 				9575E845302683A8004C1ED7 /* App.swift in Sources */,
