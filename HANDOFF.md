@@ -2,13 +2,15 @@
 
 ## 当前进度与交付目标
 
-目标是给负责人一份能自行重签、同时侧载到 iPhone 和 iPad 的本地音乐播放器 IPA。Capacitor 容器、本地文件选择器、曲库索引和系统音频桥均已有实现。最近的应用提交为 `77b667d`；第 25 轮 GitHub Actions 受计费限制未启动，该提交的真机 Release 构建仍待完成。
+目标是给负责人一份能自行重签、同时侧载到 iPhone 和 iPad 的本地音乐播放器 IPA。Capacitor 容器、本地文件选择器、曲库索引和系统音频桥均已有实现。
+
+**当前可交付的包：GitHub Actions 第 4 轮「Build unsigned device IPA」，run 46668164938，源码 `40f676f`，macos-15，3 分 18 秒成功。** 产物为构建工件 `Folia-device-IPA`（13,905,052 字节），解压后是 `Folia-unsigned.ipa`（14,294,354 字节），`Payload/App.app` 齐全，`App.app/SOURCE.txt` 记录源码提交 `40f676f6…` 与上游 `a82d000d…`。仓库内另存了一份副本 `dist/Folia-unsigned-40f676f.ipa`；`dist/Folia-unsigned.ipa` 是更早的本地包（不含移动端修复，见「移动端「本地」页签为什么点不动」），不要拿它侧载。仓库是公开仓库，macOS 运行器可用，不存在计费阻塞。
 
 ## 下一位开发者从这里开始
 
-1. **拿齐工作区变更。** 基于上述提交，确认根目录有 `codemagic.yaml`、`scripts/build-device-ipa.sh`，并确认 `scripts/build-web.mjs` 从环境读取 `VITE_FOLIA_FIXTURE`。这些文件随本地分支 `codex/device-ipa-handoff` 一起交接。若走 Codemagic，需要先把这个分支推到其可访问的远端；现有 GitHub 工作流监听对 master 的推送。
-2. **只做一次真机构建。** 有 Mac 时，从仓库根目录执行 `bash scripts/build-device-ipa.sh`（Node 24、npm、Git、含 iPhoneOS SDK 的 Xcode，以及可访问 GitHub 和 npm 的网络）。只有 Windows 时，让已获仓库访问权限的 Codemagic 手动运行 `device-ipa`。脚本自行检出固定版本的 Folia，构建 Web 资源，关闭调试台，同步 Capacitor，再以 Release、generic iOS device、关闭签名编译。若失败，保存第一个失败命令及原始错误，只修阻塞出包的问题。
-3. **交付文件后结束本轮。** 成功产物为 `dist/Folia-unsigned.ipa`，内含 `Payload/App.app`。把实际文件或可下载的构建产物、对应源码提交、构建平台和 Xcode 版本交给负责人。负责人用现有侧载工具重签和安装，再自行手测。无需安排模拟器矩阵、截图或模型操控界面。
+1. **拿齐工作区变更。** 基于 `40f676f`（应用代码等同 `e2cfbec`，另两份提交只改文档与构建证据），确认根目录有 `codemagic.yaml`、`scripts/build-device-ipa.sh`，并确认 `scripts/build-web.mjs` 从环境读取 `VITE_FOLIA_FIXTURE`。`device-ipa.yml` 由对分支 `codex/device-ipa-handoff` 的推送或 `workflow_dispatch` 触发（PR #1 合并时 GitHub 删过这个分支，重新推送即可再触发）。
+2. **只在需要新包时再构建一次。** 有 Mac 时，从仓库根目录执行 `bash scripts/build-device-ipa.sh`（Node 24、npm、Git、含 iPhoneOS SDK 的 Xcode，以及可访问 GitHub 和 npm 的网络）；只有 Windows 时推送分支或直接手动运行 `device-ipa` 工作流。脚本自行检出固定版本的 Folia，构建 Web 资源，关闭调试台，同步 Capacitor，再以 Release、generic iOS device、关闭签名编译。若失败，保存第一个失败命令及原始错误，只修阻塞出包的问题。
+3. **交付文件后结束本轮。** 成功产物为 `dist/Folia-unsigned.ipa`，内含 `Payload/App.app`，并由 `actions/upload-artifact` 以名字 `Folia-device-IPA` 上传。把实际文件或构建工件、对应源码提交、构建平台和 Xcode 版本交给负责人。负责人用现有侧载工具重签和安装，再自行手测。无需安排模拟器矩阵、截图或模型操控界面。
 
 ## 首版仍有的不确定项
 
@@ -88,4 +90,8 @@
 - 页面链路：`src/library/core/home/homeSources.ts:130` 的 `resolveHomeTabs` 只要 `visibility.local`（默认开，`src/stores/useHomeLayoutSettingsStore.ts:77`）就输出「本地」页签，但会把 `resolveLocalUnavailableReason(localAvailability)` 写成 `disabledReason`；`src/library/suites/grid/home/Grid3DHomeTabs.tsx:44` 对 `target === null` 的页签渲染 `disabled` + `opacity-35`。上游 `src/services/localLibraryAvailability.ts` 只承认 electron、安全上下文与 File System Access API（`showDirectoryPicker` + `navigator.storage.getDirectory`），WKWebView 三者皆无，于是 iOS 上该页签永远禁用，点它没反应，「导入文件夹」也只提示不支持导入（`src/library/core/home/libraryHomeActions.service.ts:76-95`）。
 - 修复两层，都在 `scripts/build-web.mjs` 步骤 2b 无条件注入，与 fixture 开关无关：一是把可用性判定第一个分支改成识别原生插件（`window.Capacitor?.Plugins?.FoliaLocal?.pickAudio` 存在即 `{supported:true}`，electron 分支保留在后），二是把移动端资料库首页换成 `IosMusic` 触屏曲库（启用条件 `VITE_FOLIA_FIXTURE !== '1' && Capacitor.getPlatform() === 'ios'`）。所以真机包里不再需要点「本地」：首页直接是曲库加「导入」按钮走系统文件选择器；要看上游原版页签（此时「本地」已解禁）点「完整界面」，返回点「返回曲库」。
 - 原生插件会出现在 JS 侧，因为 Capacitor 的 iOS 运行时按注册插件生成 `window.Capacitor.Plugins.<jsName>.<method>`；`npx cap sync ios` 的插件发现列表不含 app 内 Swift 插件（只列出 `@capacitor/core` 这类），那个 0 不代表注册失败。`ios/App/App/App.swift` 用 `WindowGroup { CapacitorView() }`，`ios/App/App/CapacitorView.swift:5` 返回 `FoliaBridgeViewController()`，因此 `capacitorDidLoad()` 的注册一定会执行。
-- Windows 侧已验证补丁链：`$env:VITE_FOLIA_FIXTURE='0'; node scripts/build-web.mjs --no-sync` → 类型检查 0 错误，`app/web`（1904 文件，28.7 MB）里 `assets/localLibraryAvailability-C053BUzI.js` 含原生判定分支，`assets/bootstrap-D2_cQ7o-.js` 含触屏曲库与「返回曲库」，`index.html` 含 `viewport-fit=cover`。此前交付的 `dist/Folia-unsigned.ipa`（打包于 20:11，早于 20:39 的该提交）内嵌的还是未打补丁的 `localLibraryAvailability-DQbm3_St.js`，这就是手机上进不去「本地」的直接原因。**解决需要在 macOS 上重跑 `bash scripts/build-device-ipa.sh` 重新打包侧载**（脚本会自行以 `VITE_FOLIA_FIXTURE=0` 重建前端）。
+- Windows 侧已验证补丁链：`$env:VITE_FOLIA_FIXTURE='0'; node scripts/build-web.mjs --no-sync` → 类型检查 0 错误，`app/web`（1904 文件，28.7 MB）里 `assets/localLibraryAvailability-C053BUzI.js` 含原生判定分支，`assets/bootstrap-D2_cQ7o-.js` 含触屏曲库与「返回曲库」，`index.html` 含 `viewport-fit=cover`。此前交付的 `dist/Folia-unsigned.ipa`（打包于 20:11，早于 20:39 的该提交）内嵌的还是未打补丁的 `localLibraryAvailability-DQbm3_St.js`，这就是手机上进不去「本地」的直接原因。**重新打包已于 2026-12-01 由 GitHub Actions 完成**（脚本会自行以 `VITE_FOLIA_FIXTURE=0` 重建前端），核对如下：
+
+- run 46668164938（源码 `40f676f`，`macos-15`，3 分 18 秒成功）的工件 `Folia-device-IPA` 解包后，`Payload/App.app/public/index.html` 含 `viewport-fit=cover`；`assets/localLibraryAvailability-C053BUzI.js` 含 `FoliaLocal` 与 `pickAudio`（与 Windows 重建产物同哈希，说明补丁确实注入）；`assets/bootstrap-BiUT4JKX.js` 含 `ios-music`、「返回曲库」、「完整界面」与 `getPlatform`；全包无 `m2-sync` 与 `folia-ios-harness`，即真机模式确实关掉了调试台内置曲。
+- `Payload/App.app/App` 二进制含 `FoliaLocalPlugin`、`pickAudio`、`UIDocumentPicker`、`FoliaAudioPlugin`、`capacitorDidLoad`、`FoliaLibrary` 符号；`Info.plist` 含 `UIBackgroundModes`，无 `UIFileSharingEnabled`/`LSSupportsOpeningDocumentsInPlace`。
+- 本地副本：`dist/Folia-unsigned-40f676f.ipa`（14,294,354 字节）。工件 zip 需登录 GitHub 下载：https://github.com/LingShiQwQ/Folia-iOS/actions/runs/46668164938
