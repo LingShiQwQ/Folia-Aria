@@ -7,12 +7,12 @@ xcrun --sdk iphoneos --show-sdk-version
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-export FOLIA_WEB_REF="$work/upstream"
+export FOLIA_WEB_REF="$work/folia-web-reference"
 git init -q "$FOLIA_WEB_REF"
 git -C "$FOLIA_WEB_REF" fetch --depth 1 https://github.com/chthollyphile/folia-major.git a82d000d077e4731427bff895db5dc6b3c3c8c7b
 git -C "$FOLIA_WEB_REF" checkout -q --detach FETCH_HEAD
 npm ci
-npm --prefix "$FOLIA_WEB_REF" ci
+(cd "$FOLIA_WEB_REF" && npm ci)
 VITE_FOLIA_FIXTURE=0 npm run web:build
 
 xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release \
