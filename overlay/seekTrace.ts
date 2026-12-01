@@ -1,0 +1,246 @@
+// 拖动进度后的音轨跳转计时（docs/移动端待解决问题.md 第 3 条）。
+//
+// 记录四个环节的相对时间，落在哪一环再决定怎么修：
+//   松手（release）→ 提交跳转（commit，JS 写 currentTime）→ 活动音轨定位（seeking/seeked）→ 恢复播放（playing/首次推进）
+//
+// 装载条件：只在 iOS 原生运行时由 src/services/iosAudioBridge.ts 调 installSeekTrace()，浏览器里零影响。
+// 读数出口：
+//   window.__foliaSeekLog —— 最近 12 条 trace（对象数组，含每条环节时间戳）
+//   window.__foliaSeekDump() —— 人类可读的文本行
+//   原生 NSLog（FoliaAudio.trace）—— 侧载真机在 Console.app 里直接看 `[folia-seek] …`
+//
+// 事件都在 <audio> 元素上触发且不冒泡，所以用 document 的捕获阶段监听；
+// 页面上可能同时存在多个 deck（舞台混合、切歌尾音），故给每个元素打标签并在提交时记录全部音轨，
+// 用来判断「请求是不是送给了当前发声音轨」。
+
+export type SeekPhase = 'release' | 'commit' | 'seeking' | 'seeked' | 'waiting' | 'stalled' | 'playing' | 'progress' | 'timeout';
+
+export interface SeekEntry {
+    phase: SeekPhase;
+    /** performance.now() 毫秒 */
+    t: number;
+    /** 事件发生时音轨位置（秒） */
+    pos: number | null;
+    note?: string;
+}
+
+export interface SeekTrace {
+    id: number;
+    source: string;
+    target: number;
+    /** 松手时刻（没有松手就等于提交时刻） */
+    start: number;
+    commitAt: number;
+    audioTag: string;
+    srcKind: string;
+    readyAtCommit: number;
+    pausedAtCommit: boolean;
+    duration: number;
+    bufferedNear: boolean;
+    audioInventory: string;
+    entries: SeekEntry[];
+    finished: boolean;
+}
+
+let installed = false;
+let traceSeq = 0;
+let tagSeq = 0;
+let active: SeekTrace | null = null;
+let lastRelease: { t: number; target: number; source: string } | null = null;
+let finishTimer: number | null = null;
+
+function holder(): { log: SeekTrace[]; lines: string[] } {
+    const win = window as unknown as { __foliaSeekLog?: SeekTrace[]; __foliaSeekLines?: string[] };
+    win.__foliaSeekLog ??= [];
+    win.__foliaSeekLines ??= [];
+    return { log: win.__foliaSeekLog, lines: win.__foliaSeekLines };
+}
+
+function audioKind(audio: HTMLAudioElement): string {
+    const src = audio.currentSrc || audio.src || '';
+    if (!src) return 'empty';
+    if (src.startsWith('blob:')) return 'blob';
+    if (src.startsWith('data:')) return 'data';
+    try {
+        return new URL(src).protocol.replace(':', '');
+    } catch {
+        return src.slice(0, 24);
+    }
+}
+
+function tagOf(audio: HTMLAudioElement): string {
+    const tagged = audio.dataset.foliaAudioTag;
+    if (tagged) return tagged;
+    const tag = `a${++tagSeq}`;
+    audio.dataset.foliaAudioTag = tag;
+    return tag;
+}
+
+function bufferedNear(audio: HTMLAudioElement, target: number): boolean {
+    for (let i = 0; i < audio.buffered.length; i++) {
+        if (target >= audio.buffered.start(i) && target <= audio.buffered.end(i)) return true;
+    }
+    return false;
+}
+
+function inventory(): string {
+    const list = Array.from(document.querySelectorAll('audio')).map((el) => {
+        return `${tagOf(el)}:${audioKind(el)},${el.paused ? 'paused' : 'playing'},t=${el.currentTime.toFixed(2)},ready=${el.readyState}`;
+    });
+    return list.length ? list.join(' | ') : 'none';
+}
+
+function pluginTrace(line: string): void {
+    const plugin = (window as unknown as { Capacitor?: { Plugins?: Record<string, unknown> } }).Capacitor?.Plugins?.FoliaAudio;
+    const trace = (plugin as { trace?: (o: { line: string }) => Promise<unknown> } | undefined)?.trace;
+    if (typeof trace === 'function') void trace.call(plugin, { line }).catch(() => undefined);
+}
+
+function emit(line: string): void {
+    console.log(`[folia-seek] ${line}`);
+    const { lines } = holder();
+    lines.push(line);
+    if (lines.length > 80) lines.shift();
+    pluginTrace(line);
+}
+
+function delta(trace: SeekTrace, phase: SeekPhase): number | null {
+    const entry = trace.entries.find((item) => item.phase === phase);
+    return entry ? Math.round(entry.t - trace.start) : null;
+}
+
+function summary(trace: SeekTrace): string {
+    const parts: string[] = [];
+    const push = (label: string, base: SeekPhase, to: SeekPhase): void => {
+        const a = delta(trace, base);
+        const b = delta(trace, to);
+        if (a !== null && b !== null) parts.push(`${label} ${b - a}ms`);
+    };
+    const release = delta(trace, 'release');
+    const commit = Math.round(trace.commitAt - trace.start);
+    if (release !== null) parts.push(`松手→提交 ${commit - release}ms`);
+    push('提交→seeking', 'commit', 'seeking');
+    push('seeking→seeked', 'seeking', 'seeked');
+    push('seeked→playing', 'seeked', 'playing');
+    push('seeked→首次推进', 'seeked', 'progress');
+    const seeked = delta(trace, 'seeked');
+    if (seeked === null) parts.push('未见 seeked');
+    const progress = delta(trace, 'progress');
+    if (progress === null) parts.push('未见推进');
+    return `#${trace.id} ${trace.source} target=${trace.target.toFixed(2)} src=${trace.srcKind} tag=${trace.audioTag} ready=${trace.readyAtCommit} paused=${trace.pausedAtCommit} dur=${trace.duration.toFixed(1)} bufferedNear=${trace.bufferedNear} audios=${trace.audioInventory} || ${parts.join(' ') || '只有提交'}`;
+}
+
+function finish(trace: SeekTrace, phase: SeekPhase, note?: string): void {
+    if (trace.finished) return;
+    trace.finished = true;
+    if (finishTimer !== null) {
+        window.clearTimeout(finishTimer);
+        finishTimer = null;
+    }
+    if (phase === 'timeout') trace.entries.push({ phase: 'timeout', t: performance.now(), pos: null, note });
+    emit(summary(trace));
+}
+
+/** 松手（真机上「松开进度条」的那一刻）。 */
+export function markSeekRelease(source: string, target: number): void {
+    lastRelease = { t: performance.now(), target, source };
+}
+
+/** 提交跳转：JS 真正把 currentTime 写下去的那一行之前调用。 */
+export function markSeekCommit(source: string, target: number): void {
+    const now = performance.now();
+    const audio = activeAudio();
+    const trace: SeekTrace = active && now - active.commitAt < 600 ? active : {
+        id: ++traceSeq,
+        source,
+        target,
+        start: lastRelease && now - lastRelease.t < 1500 && Math.abs(lastRelease.target - target) < 0.6 ? lastRelease.t : now,
+        commitAt: now,
+        audioTag: audio ? tagOf(audio) : 'none',
+        srcKind: audio ? audioKind(audio) : 'none',
+        readyAtCommit: audio?.readyState ?? -1,
+        pausedAtCommit: audio?.paused ?? true,
+        duration: audio?.duration ?? 0,
+        bufferedNear: audio ? bufferedNear(audio, target) : false,
+        audioInventory: inventory(),
+        entries: [],
+        finished: false,
+    };
+    active = trace;
+    trace.entries.push({ phase: 'commit', t: now, pos: audio?.currentTime ?? null, note: source });
+    const { log } = holder();
+    log.push(trace);
+    if (log.length > 12) log.shift();
+    emit(`#${trace.id} 提交跳转 source=${source} target=${target.toFixed(2)} 音轨=${trace.audioTag} src=${trace.srcKind} ready=${trace.readyAtCommit} paused=${trace.pausedAtCommit} 缓冲含目标=${trace.bufferedNear} 全部音轨=${trace.audioInventory}`);
+    if (finishTimer !== null) window.clearTimeout(finishTimer);
+    // 10 秒还没恢复播放就收尾，避免 trace 永远挂着。
+    finishTimer = window.setTimeout(() => finish(trace, 'timeout', '10 秒内没等到恢复播放'), 10000);
+}
+
+function activeAudio(): HTMLAudioElement | null {
+    const list = Array.from(document.querySelectorAll('audio'));
+    return (list.find((el) => el.currentSrc || el.src) ?? list[0]) ?? null;
+}
+
+function observe(phase: SeekPhase, target: HTMLAudioElement): void {
+    const trace = active;
+    if (!trace) return;
+    const audio = target as HTMLAudioElement;
+    if (phase === 'progress') {
+        // 只有真正走到目标点的 timeupdate 才算「首次推进」。
+        if (trace.finished || Math.abs(audio.currentTime - trace.target) > 0.75) return;
+    }
+    if (trace.audioTag !== tagOf(audio)) {
+        // 不是当初提交跳转的那条音轨在动，说明请求与发声源不是同一个元素。
+        trace.entries.push({ phase, t: performance.now(), pos: audio.currentTime, note: `其它音轨 ${tagOf(audio)}` });
+        return;
+    }
+    trace.entries.push({ phase, t: performance.now(), pos: audio.currentTime });
+    const commit = Math.round(trace.commitAt - trace.start);
+    emit(`#${trace.id} ${phase} +${Math.round(performance.now() - trace.start)}ms（提交后 ${Math.round(performance.now() - trace.commitAt)}ms）pos=${audio.currentTime.toFixed(2)} src=${audioKind(audio)} ready=${audio.readyState} paused=${audio.paused} 松手基准=${commit}ms`);
+    if (phase === 'progress') finish(trace, 'progress');
+}
+
+/** 人类可读的最近读数，负责人真机上可在调试台里读。 */
+export function dumpSeekTrace(): string[] {
+    return holder().lines.slice(-20);
+}
+
+export function installSeekTrace(): boolean {
+    if (installed) return true;
+    installed = true;
+    const onMedia = (phase: SeekPhase) => (event: Event) => {
+        const target = event.target as HTMLElement | null;
+        if (target instanceof HTMLAudioElement) observe(phase, target);
+    };
+    const handlers: Array<[string, EventListener, SeekPhase]> = [
+        ['seeking', onMedia('seeking'), 'seeking'],
+        ['seeked', onMedia('seeked'), 'seeked'],
+        ['waiting', onMedia('waiting'), 'waiting'],
+        ['stalled', onMedia('stalled'), 'stalled'],
+        ['playing', onMedia('playing'), 'playing'],
+        ['timeupdate', onMedia('progress'), 'progress'],
+    ];
+    // 媒体事件不冒泡，捕获阶段才能在一个监听器里收全。
+    for (const [name, handler] of handlers) document.addEventListener(name, handler, true);
+    const timeupdateFilter = (event: Event) => {
+        const audio = event.target as HTMLAudioElement;
+        if (!active || active.finished) return;
+        if (Math.abs(audio.currentTime - active.target) > 0.75) {
+            // 还没走到目标点：不当作「首次推进」。
+            active.entries.pop();
+        }
+    };
+    // progress 只认到位的 timeupdate，上面那条过滤放在 observe 之后执行。
+    document.addEventListener('timeupdate', timeupdateFilter, true);
+    const win = window as unknown as {
+        __foliaSeekCommit?: (source: string, target: number) => void;
+        __foliaSeekRelease?: (source: string, target: number) => void;
+        __foliaSeekDump?: () => string[];
+    };
+    win.__foliaSeekCommit = markSeekCommit;
+    win.__foliaSeekRelease = markSeekRelease;
+    win.__foliaSeekDump = dumpSeekTrace;
+    emit('跳转计时已装上（松手/提交/定位/恢复播放）');
+    return true;
+}

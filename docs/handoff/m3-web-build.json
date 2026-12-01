@@ -1,5 +1,5 @@
 {
-  "builtAt": "2026-12-01T19:07:00.900Z",
+  "builtAt": "2026-12-01T19:42:35.623Z",
   "upstreamSha": "a82d000d077e4731427bff895db5dc6b3c3c8c7b",
   "upstreamDirty": [
     "M index.html",
@@ -18,22 +18,37 @@
     "?? src/IosMusic.tsx",
     "?? src/debug/",
     "?? src/iosMusic.css",
+    "?? src/iosSonnet.css",
     "?? src/services/iosAudioBridge.ts",
-    "?? src/services/iosLocalMusic.ts"
+    "?? src/services/iosLocalMusic.ts",
+    "?? src/services/seekTrace.ts"
   ],
   "env": {
     "ELECTRON": "true",
     "VITE_FOLIA_FIXTURE": "0",
-    "VITE_FOLIA_IOS_LAYOUT": "upstream"
+    "VITE_FOLIA_IOS_LAYOUT": "sonnet"
   },
   "sonnetRef": "7bc025c19827cf8f8683cb6ec27b56c8b5639a47",
-  "webFiles": 1904,
-  "webBytes": 30091528,
+  "webFiles": 1905,
+  "webBytes": 30096348,
   "entry": "index.html",
   "fixture": [
     "debug/m2-sync.wav",
     "debug/m2-sync.lrc"
   ],
   "serviceWorkerRemoved": true,
-  "layoutChecks": null
+  "layoutChecks": {
+    "previewCss": true,
+    "rootMarkerAssign": true,
+    "rootMarkerSelector": true,
+    "playerHitbox": true,
+    "playerLayer": true,
+    "cutInPanel": true,
+    "cutInCover": true,
+    "cutInScroll": true,
+    "cutInActions": true,
+    "cutInTitle": true,
+    "homeHeader": true,
+    "gridmapHeader": true
+  }
 }

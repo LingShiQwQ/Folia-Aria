@@ -120,6 +120,7 @@ console.log(`  src/debug/fixtureData.ts ✓（wav base64 ${fixtureWavB64.length}
 step('2b/6 写入 iOS 原生分支补丁');
 fs.copyFileSync(path.join(REPO, 'overlay', 'iosLocalMusic.ts'), path.join(REF, 'src', 'services', 'iosLocalMusic.ts'));
 fs.copyFileSync(path.join(REPO, 'overlay', 'iosAudioBridge.ts'), path.join(REF, 'src', 'services', 'iosAudioBridge.ts'));
+fs.copyFileSync(path.join(REPO, 'overlay', 'seekTrace.ts'), path.join(REF, 'src', 'services', 'seekTrace.ts'));
 const IOS_MARKER = 'folia-ios-native';
 
 function stripIosBlocks(content) {
@@ -386,6 +387,23 @@ const SERVICE_EDITS = [
 applyIosEdits('src/types.ts', TYPES_EDITS);
 applyIosEdits('src/services/localMusicService.ts', SERVICE_EDITS);
 
+// src/App.tsx 的跳转埋点：seekMainAudio 是界面上所有跳转（播放胶囊、进度条、歌词行、草稿台）的汇聚点，
+// 在这里记下「提交跳转」的时刻。走 window 上的函数而不是 import，避免动上游组件的模块图；
+// 浏览器里该函数不存在，调用是空操作。
+const APP_EDITS = [
+    {
+        anchor: '    const seekMainAudio = useCallback((time: number) => {',
+        position: 'after',
+        addition: [
+            '    // folia-ios-native:begin 跳转计时（提交跳转）',
+            '    (window as unknown as { __foliaSeekCommit?: (source: string, time: number) => void }).__foliaSeekCommit?.("player", time);',
+            '    // folia-ios-native:end',
+        ],
+    },
+];
+
+applyIosEdits('src/App.tsx', APP_EDITS);
+
 for (const name of ['IosMusic.tsx', 'iosMusic.css']) {
     fs.copyFileSync(path.join(REPO, 'overlay', name), path.join(REF, 'src', name));
 }
@@ -492,7 +510,7 @@ step('3/6 类型检查');
         code = error.status ?? 1;
     }
     const lines = out.split('\n').filter(Boolean);
-    const mine = lines.filter((l) => /IosMusic\.tsx|src\/App\.tsx|localLibraryAvailability|foliaIosHarness|iosLocalMusic|iosAudioBridge|folia-ios-native|folia-ios-audio|localMusicService|types\.ts|index\.tsx/.test(l));
+    const mine = lines.filter((l) => /IosMusic\.tsx|src\/App\.tsx|localLibraryAvailability|foliaIosHarness|iosLocalMusic|iosAudioBridge|seekTrace|folia-ios-native|folia-ios-audio|localMusicService|types\.ts|index\.tsx/.test(l));
     console.log(`  tsc 退出码 ${code}，共 ${lines.length} 行输出；本次改动相关 ${mine.length} 行`);
     for (const l of mine.slice(0, 20)) console.log(`    ${l}`);
     if (code !== 0 && mine.length === 0) console.log('    （基线本身有报错，与本次改动无关，前 5 行：）');
@@ -565,6 +583,20 @@ if (sonnetLayout) {
     layoutChecks = hits;
     console.log(`  校验：预览 CSS 与全部 ${Object.keys(tokens).length} 个标记都在产物里 ✓`);
 }
+
+// 跳转计时必须进包：真机读数全靠它，静默失效等于这轮白跑。
+const seekTokens = ['folia-seek', '__foliaSeekCommit', '__foliaSeekRelease'];
+const seekHits = Object.fromEntries(seekTokens.map((token) => [token, false]));
+for (const rel of walkFiles(DIST)) {
+    if (!/\.(js|css|html)$/.test(rel)) continue;
+    const text = fs.readFileSync(path.join(DIST, rel), 'utf8');
+    for (const token of seekTokens) {
+        if (!seekHits[token] && text.includes(token)) seekHits[token] = true;
+    }
+}
+const seekMissing = seekTokens.filter((token) => !seekHits[token]);
+if (seekMissing.length) throw new Error(`产物里缺少跳转计时的标记: ${seekMissing.join(', ')}`);
+console.log(`  校验：跳转计时 ${seekTokens.length} 个标记都在产物里 ✓`);
 
 const report = {
     builtAt: new Date().toISOString(),

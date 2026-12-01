@@ -22,7 +22,8 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "update", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "stop", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "status", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "simulateCommand", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "simulateCommand", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "trace", returnType: CAPPluginReturnPromise)
     ]
 
     /// 事件名：页面用 `FoliaAudio.addListener('folia-remote-command', …)` 接收遥控命令。
@@ -114,6 +115,14 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         let position = call.getDouble("position")
         dispatch(name, position)
         call.resolve(["sent": true, "command": name, "delivered": commandsInstalled])
+    }
+
+    /// 跳转计时（松手→提交→定位→恢复播放）的读数出口。侧载真机没有调试台，
+    /// 只能把每环节的时间打进系统日志，负责人在 Console.app 里过滤 `[folia-seek]` 就能看。
+    @objc func trace(_ call: CAPPluginCall) {
+        let line = call.getString("line") ?? ""
+        NSLog("[folia-seek] %@", line)
+        call.resolve(["ok": true])
     }
 
     private func statusPayload() -> [String: Any] {

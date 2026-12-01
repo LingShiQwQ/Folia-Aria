@@ -27,6 +27,7 @@ import { PlayerState, type LocalSong } from '../types';
 import { parseLyricsByFormat } from '../utils/lyrics/parserCore';
 import { getAudioFromLocalSong } from '../services/localMusicService';
 import { readLocalSongs } from '../services/repositories/localSongRepository';
+import { installSeekTrace, markSeekCommit } from './seekTrace';
 
 export const COMMAND_EVENT = 'folia-remote-command';
 export const INTERRUPTION_EVENT = 'folia-audio-interruption';
@@ -60,6 +61,7 @@ interface NativeAudioPlugin {
     stop(): Promise<Record<string, unknown>>;
     status(): Promise<FoliaAudioStatus>;
     simulateCommand(options: { command: string; position?: number }): Promise<Record<string, unknown>>;
+    trace(options: { line: string }): Promise<Record<string, unknown>>;
     addListener(event: string, handler: (payload: never) => void): Promise<{ remove(): Promise<void> }>;
 }
 
@@ -211,6 +213,7 @@ async function handleCommand(event: FoliaRemoteCommand): Promise<void> {
                 setPlayerState(PlayerState.PAUSED);
                 break;
             case 'togglePlayPause':
+            case 'toggle':
                 if (!audio) throw new Error('没有音轨');
                 if (audio.paused) {
                     await audio.play();
@@ -222,6 +225,7 @@ async function handleCommand(event: FoliaRemoteCommand): Promise<void> {
                 break;
             case 'seek':
                 if (!audio || event.position === undefined) throw new Error('没有音轨或没给位置');
+                markSeekCommit('remote', event.position);
                 audio.currentTime = event.position;
                 break;
             case 'skipForward':
@@ -234,6 +238,7 @@ async function handleCommand(event: FoliaRemoteCommand): Promise<void> {
                 break;
             case 'next':
             case 'previous':
+            case 'prev':
                 noteAudioStep(await stepQueue(event.command === 'next' ? 1 : -1));
                 break;
             default:
@@ -264,6 +269,7 @@ export async function installIosAudioBridge(): Promise<(() => void) | null> {
     if (activeTeardown) return activeTeardown;
     const plugin = nativeAudioPlugin();
     if (!plugin) return null;
+    installSeekTrace();
     const handles = await Promise.all([
         plugin.addListener(COMMAND_EVENT, (payload: never) => void handleCommand(payload as FoliaRemoteCommand)),
         plugin.addListener(INTERRUPTION_EVENT, (payload: never) => handleInterruption(payload as FoliaInterruption)),

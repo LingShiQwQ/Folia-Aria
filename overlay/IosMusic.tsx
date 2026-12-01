@@ -4,6 +4,7 @@ import type { LocalSong, SongResult } from './types';
 import { importIosNativeLibrary } from './services/localMusicService';
 import { hasNativeFolderPicker } from './services/iosLocalMusic';
 import { currentTime } from './stores/motionSignals';
+import { markSeekRelease } from './services/seekTrace';
 import './iosMusic.css';
 
 type Props = {
@@ -37,9 +38,9 @@ function Scrubber({ duration, seek }: Pick<Props, 'duration' | 'seek'>) {
     return <label className="ios-seek"><span>{stamp(position)}</span><input aria-label="播放进度" type="range"
         min={0} max={duration || 0} step="0.1" disabled={!duration} value={Math.min(position, duration || 0)}
         onInput={e => setPreview(e.currentTarget.valueAsNumber)}
-        onPointerUp={e => { seek(e.currentTarget.valueAsNumber); setPreview(null); }}
+        onPointerUp={e => { markSeekRelease('ios-scrubber', e.currentTarget.valueAsNumber); seek(e.currentTarget.valueAsNumber); setPreview(null); }}
         onPointerCancel={() => setPreview(null)}
-        onKeyUp={e => { seek(e.currentTarget.valueAsNumber); setPreview(null); }}
+        onKeyUp={e => { markSeekRelease('ios-scrubber', e.currentTarget.valueAsNumber); seek(e.currentTarget.valueAsNumber); setPreview(null); }}
     /><span>{stamp(duration)}</span></label>;
 }
 
