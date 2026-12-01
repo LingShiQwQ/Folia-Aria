@@ -12,3 +12,7 @@ xcuserdata/
 docs/handoff/ios-sim/
 
 .DS_Store
+
+docs/handoff/ci-run*/syslog-*.txt
+docs/handoff/**/syslog-*.txt
+docs/handoff/**/*.xcresult/

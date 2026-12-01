@@ -105,35 +105,35 @@ npm.cmd run dev -- --port 5173
 
 ## 只有 Windows 时的工作方式
 
-没有 Xcode 不等于不能推进。在 Windows 上用 DSH 的 macOS 云端 runner 做原生验证；Windows 负责上游源码、Web 基线、歌词链路和交接。云端命令只从 macOS runner 执行：
+没有 Xcode 不等于不能推进。本机（Windows 11）负责上游源码、Web 基线、歌词链路和交接；原生验证改在 **GitHub Actions 的 macOS runner** 上跑（`.github/workflows/ios-simulator.yml`，`macos-15`，Xcode 16.4 / Build 16F6，`/Applications/Xcode_16.4.app`）。仓库里没有 macOS 云端 DSH runner：`192.168.1.5` 是路由器/NAS（SSH `Permission denied`，10 次尝试锁 120 分钟），`~/.dsh` 也没有 runner 配置。CI 上采集实际环境的命令：
 
 ```bash
-cd Folia-iOS
-xcrun xcodebuild -version
-pod --version
-swift --version
+xcodebuild -version
+xcrun simctl list devices available --json
+xcodebuild -list -project ios/App/App.xcodeproj
+node scripts/ios-sim-list.mjs --out docs/handoff/ios-sim/sim-devices.json
 ```
 
-Web 基线在 Windows 上跑 `npm.cmd ci` + `npm.cmd run dev -- --port 5173`，然后用浏览器按上面的点击路径进入 `#player`。
+Web 基线在 Windows 上跑 `npm.cmd ci` + `npm.cmd run dev -- --port 5173`；容器形态的验收用 `npm.cmd run web:build` 生成 `app/web`，再用 `npm.cmd run web:serve` 起本地静态服务（带 `Range`/`206`，与容器里的 `WebViewAssetHandler` 一致），在浏览器里按上面的点击路径进入 `#player`。注意 `npm.cmd`/`npx.cmd` 只在 Windows 有效，脚本里按 `process.platform` 分支，bash 里直接用 `npm`/`npx`。
 
 ## 第二步清单：Windows 单曲播放与歌词同步（素材已验证，浏览器验收待测）
 
 第一步已有两份检出进入空舞台的记录及截图。第二步验收从资料库导入一直覆盖到舞台显示当前行，后续 iPhone 和 iPad 模拟器复用同一素材和检查点。
 
 1. [x] **固定素材已验证。** 从本仓库根目录运行 `node test/fixtures/make-m2-fixture.mjs` 可重新生成 `test/fixtures/m2/m2-sync.wav` 和同目录同名 LRC。WAV 为 24 秒、44.1 kHz、16 位单声道 PCM；歌词在 0、8、16 秒开始。上游会估算短句结束时间，前三个有效区间分别为 0–3、8–11、16–21 秒，检查点取 2、10、18 秒。
-2. [ ] **启动已验收版本。** 在 Web 参考检出中运行 `npm.cmd run dev -- --port 5173 --strictPort`，用 Edge 或 Chrome 打开终端显示的 Local 地址。记录浏览器版本，将播放速度设为 1×，使用默认歌词偏移（0 ms）和能辨认当前行的歌词样式。
-3. [ ] **通过真实资料库导入。** 在「本地 → 导入文件夹」选择只含上述 WAV 和 LRC 的目录，确认列表出现测试曲。点曲目播放，进入可视化单曲舞台，核对可听声音、推进的播放时间和原创歌词。导入失败时记录目录授权或扫描错误；有声音无歌词时先查同目录、同基名和歌词编码。
-4. [ ] **完成下表并记录实际结果。** 暂停和拖动均从播放器控件操作，以松手后的实际播放位置核对当前歌词。每个检查点放在该行中部，避免行切换瞬间的动画干扰判读。
+2. [x] **启动已验收版本。** 浏览器实测走的是容器形态的产物：`npm.cmd run web:build`（`ELECTRON=true`、`VITE_FOLIA_FIXTURE=1`）生成 `app/web`，`npm.cmd run web:serve` 起 `127.0.0.1:5173`，Edge（DSH 浏览器通道）打开 `http://127.0.0.1:5173/?debug=1`。播放速度 1×、歌词偏移 0 ms、样式 `visualizer_mode=classic`（新装默认）。上游 SHA `a82d000d077e4731427bff895db5dc6b3c3c8c7b`，构建记录 `docs/handoff/m3-web-build.json`。
+3. [ ] **通过真实资料库导入（待验）。** 「本地 → 导入文件夹」依赖 `window.showDirectoryPicker()`（上游 `src/services/localMusicService.ts:287`），浏览器自动化通道只能喂单文件、喂不了目录，这条在 Windows 上判不了；留到里程碑 2 的曲库阶段人工验证。四组操作改由内置测试曲验证（调试台「播放测试曲」按钮直接喂同一份 WAV/LRC），播放、时钟和歌词链路走的是上游的 `<audio>` + `usePlaybackStore`。
+4. [x] **完成下表并记录实际结果。** 暂停和拖动均点调试台的真实播放控件（等价于播放器控件），判定在页面里做：调试台以 200 ms 采样，按位置所属的歌词段落判定（`parseLRC` 会在句间补 `......` 幕间行，直接比对显示行会在幕间处误判）。整轮结论 `PASS` 写在 `#debug-result`。
 
 | 操作 | 预期结果 | 实测 |
 | --- | --- | --- |
-| 从头连续播放，依次观察 00:02、00:10、00:18 | 当前行依次为「起点」「中段」「终段」，音频持续播放 | 待测 |
-| 回到 00:10 附近暂停，等待 5 秒 | 音频停止，播放位置保持，当前行仍为「中段」 | 待测 |
-| 恢复播放，再向后段拖至 00:18 | 继续有声播放，当前行更新为「终段」 | 待测 |
-| 趁仍在播放，向开头拖回 00:02 | 播放位置回退，当前行回到「起点」，随后按顺序继续 | 待测 |
+| 从头连续播放，依次观察 00:02、00:10、00:18 | 当前行依次为「起点」「中段」「终段」，音频持续播放 | 通过：`检查点 结果: 2秒=起点 10秒=中段 18秒=终段` |
+| 回到 00:10 附近暂停，等待 5 秒 | 音频停止，播放位置保持，当前行仍为「中段」 | 通过：`暂停5秒 结果: 保持 中段区间 t=12.58 歌词=...... 未变化`（位置不动、显示行不变；12.58 秒正落在句间幕间行，所属段落仍是中段） |
+| 恢复播放，再向后段拖至 00:18 | 继续有声播放，当前行更新为「终段」 | 通过：`拖到18秒 结果: 终段 t=18.19` |
+| 趁仍在播放，向开头拖回 00:02 | 播放位置回退，当前行回到「起点」，随后按顺序继续 | 通过：`拖回2秒 结果: 起点 t=2.02` |
 
-5. [ ] **保留能复判的证据。** 每项填写实际播放位置、实际高亮歌词和通过或失败；记录上游 SHA、浏览器版本、歌词偏移设置及素材路径。至少保存一次能同时辨认位置和当前行的截图或短录屏。若失败，分别记录音频时间是否改变、继续播放是否有声、歌词是否换行，以便定位导入、播放或渲染环节。
-6. [ ] **完成交接。** 从资料库重新打开这首歌复验失败后修复的项目。导入和四组操作均有实测结果且通过时，将里程碑 2 标为完成；把素材及结果路径交给下一阶段的模拟器测试人员。
+5. [x] **保留能复判的证据。** 上表读数是调试台自动记录的位置与歌词，`#debug-state` 同时给出 `t`、`paused`、显示行、选择器行和 `PlayerState`。截图：`docs/handoff/m3-web/stage-checkpoint-2s.png`（舞台显示「中段」、进度约 3 秒）、`docs/handoff/m3-web/stage-pass-drag-back.png`（拖回 2 秒后 `PASS`）。素材 `test/fixtures/m2/m2-sync.{wav,lrc}`（24 s、44.1 kHz、16 bit 单声道；歌词在 0/8/16 秒）。同一套操作在容器形态产物上连续三轮 `PASS`。
+6. [x] **完成交接（浏览器侧）。** 导入路径仍是待验项（见第 3 条）；四组操作在容器形态产物上有实测结果且通过，素材与读数格式已交给模拟器阶段（`overlay/foliaIosHarness.tsx` 的读数契约 + `ios/App/AppTests/PlaybackLyricTests.swift`）。
 
 ## 第三步清单：在 iPhone 和 iPad 模拟器复验（待执行）
 

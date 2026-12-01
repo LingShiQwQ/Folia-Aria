@@ -1,5 +1,5 @@
 {
-  "builtAt": "2026-12-01T03:19:37.481Z",
+  "builtAt": "2026-12-01T04:16:45.291Z",
   "upstreamSha": "a82d000d077e4731427bff895db5dc6b3c3c8c7b",
   "upstreamDirty": [
     "M src/index.tsx",
@@ -11,7 +11,7 @@
     "VITE_FOLIA_FIXTURE": "1"
   },
   "webFiles": 1905,
-  "webBytes": 32899426,
+  "webBytes": 32901461,
   "entry": "index.html",
   "fixture": [
     "debug/m2-sync.wav",

@@ -1,0 +1,11 @@
+{
+  "label": "ipad-landscape",
+  "udid": "E90749F9-1A49-4D08-B760-75F104D88418",
+  "bundleId": "top.izuna.folia.ios",
+  "appPath": "/Users/runner/work/Folia-iOS/Folia-iOS/ios/App/build/Build/Products/Debug-iphonesimulator/App.app",
+  "launchedAt": "2026-12-01T04:20:32.759Z",
+  "settleMs": 12000,
+  "screenshot": "/Users/runner/work/Folia-iOS/Folia-iOS/docs/handoff/ios-sim/smoke-ipad-landscape.png",
+  "deviceStatus": "Booted",
+  "processAlive": true
+}

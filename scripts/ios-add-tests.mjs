@@ -197,6 +197,7 @@ final class PlaybackLyricTests: XCTestCase {
         screenshot(named: "stage-\\(orientation)")
 
         let verdict = verdictText()
+        log("最终结论 \\(verdict) | 设备 \\(UIDevice.current.name) | 方向 \\(orientation)")
         XCTAssertTrue(verdict.contains("PASS"), "调试台结论不含 PASS: \\(verdict)")
     }
 
@@ -245,13 +246,25 @@ final class PlaybackLyricTests: XCTestCase {
 
     // MARK: - 证据
 
+    private func log(_ line: String) {
+        // NSLog 会进 xcodebuild 的标准输出，也就是 test-<label>.log，
+        // 因此每条读数天然成为 CI 证据。
+        NSLog("FOLIA-EVIDENCE %@", line)
+    }
+
     private func record(_ op: String, _ detail: String) {
-        evidence.append(["op": op, "detail": detail, "state": stateText(), "line": lineText()])
+        let state = stateText()
+        let line = lineText()
+        evidence.append(["op": op, "detail": detail, "state": state, "line": line])
+        log("\\(op) | \\(detail) | \\(state) | \\(line)")
     }
 
     private func evidenceDir() -> String? {
-        let dir = ProcessInfo.processInfo.environment["FOLIA_EVIDENCE_DIR"] ?? ""
-        return dir.isEmpty ? nil : dir
+        // CI 里工作区路径在模拟器沙箱之外，测试进程写不进去；退回到应用自己的
+        // Documents，CI 再用 simctl get_app_container 把文件拷回工作区。
+        let env = ProcessInfo.processInfo.environment["FOLIA_EVIDENCE_DIR"] ?? ""
+        if !env.isEmpty, FileManager.default.isWritableFile(atPath: env) { return env }
+        return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.path
     }
 
     private func writeEvidence() {
@@ -284,9 +297,14 @@ final class PlaybackLyricTests: XCTestCase {
     }
 
     private func screenshot(named name: String) {
+        let shot = XCUIScreen.main.screenshot()
+        // 截图同时挂进 .xcresult，工作区写不进去时证据也不会丢。
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
         guard let dir = evidenceDir() else { return }
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        let shot = XCUIScreen.main.screenshot()
         let url = URL(fileURLWithPath: dir).appendingPathComponent("\\(name).png")
         try? shot.pngRepresentation.write(to: url)
     }

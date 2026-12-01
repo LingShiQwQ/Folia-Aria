@@ -124,6 +124,19 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             2>&1 | tee "$EVIDENCE_DIR/test-${{ matrix.label }}.log" | tail -60
 
+      - name: 取出容器里的验收证据
+        if: always()
+        run: |
+          ROOT="$HOME/Library/Developer/CoreSimulator/Devices/$SIM_UDID/data/Containers/Data/Application"
+          find "$ROOT" -name 'ops.json' -o -name 'stage-*.png' 2>/dev/null | while read -r f; do
+            base=$(basename "$f")
+            case "$base" in
+              ops.json) cp "$f" "$EVIDENCE_DIR/ops-${{ matrix.label }}.json" ;;
+              *) cp "$f" "$EVIDENCE_DIR/$base" ;;
+            esac
+          done || true
+          ls -1 "$EVIDENCE_DIR" || true
+
       - name: 采集模拟器里的应用日志
         if: always()
         run: |
