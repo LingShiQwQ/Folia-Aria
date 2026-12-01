@@ -5,7 +5,7 @@
 ## 当前环境事实
 
 - 当前开发机是 Windows 11，可用 PowerShell 7.6.6、git 2.47.1.windows.1、Node v24.13.0、npm 11.6.2。
-- 本机没有 Xcode、CocoaPods、Swift 或 Apple 设备签名环境。原生工程在云端 macOS runner 验证。
+- 本机没有 Xcode、CocoaPods、Swift 或 Apple 设备签名环境。原生工程在 GitHub Actions 的 macOS runner（`macos-15`，Xcode 16.4）验证，仓库远端为 `https://github.com/LingShiQwQ/Folia-iOS`（私有，工作分支 `master`，push 即触发模拟器 workflow）。
 - 上游 `.nvmrc` 为 `24`，`package.json` 的 `engines.node` 为 `>=24.0.0`，本机 Node 满足；上游包 `folia-major` 版本 `0.8.2`。
 
 ## 第一步：上游 Web 基线（已完成，里程碑 1 验收通过）
@@ -116,7 +116,7 @@ node scripts/ios-sim-list.mjs --out docs/handoff/ios-sim/sim-devices.json
 
 Web 基线在 Windows 上跑 `npm.cmd ci` + `npm.cmd run dev -- --port 5173`；容器形态的验收用 `npm.cmd run web:build` 生成 `app/web`，再用 `npm.cmd run web:serve` 起本地静态服务（带 `Range`/`206`，与容器里的 `WebViewAssetHandler` 一致），在浏览器里按上面的点击路径进入 `#player`。注意 `npm.cmd`/`npx.cmd` 只在 Windows 有效，脚本里按 `process.platform` 分支，bash 里直接用 `npm`/`npx`。
 
-## 第二步清单：Windows 单曲播放与歌词同步（素材已验证，浏览器验收待测）
+## 第二步清单：Windows 单曲播放与歌词同步（素材已验证，容器形态产物实测通过；导入路径待人工验证）
 
 第一步已有两份检出进入空舞台的记录及截图。第二步验收从资料库导入一直覆盖到舞台显示当前行，后续 iPhone 和 iPad 模拟器复用同一素材和检查点。
 
@@ -135,18 +135,24 @@ Web 基线在 Windows 上跑 `npm.cmd ci` + `npm.cmd run dev -- --port 5173`；�
 5. [x] **保留能复判的证据。** 上表读数是调试台自动记录的位置与歌词，`#debug-state` 同时给出 `t`、`paused`、显示行、选择器行和 `PlayerState`。截图：`docs/handoff/m3-web/stage-checkpoint-2s.png`（舞台显示「中段」、进度约 3 秒）、`docs/handoff/m3-web/stage-pass-drag-back.png`（拖回 2 秒后 `PASS`）。素材 `test/fixtures/m2/m2-sync.{wav,lrc}`（24 s、44.1 kHz、16 bit 单声道；歌词在 0/8/16 秒）。同一套操作在容器形态产物上连续三轮 `PASS`。
 6. [x] **完成交接（浏览器侧）。** 导入路径仍是待验项（见第 3 条）；四组操作在容器形态产物上有实测结果且通过，素材与读数格式已交给模拟器阶段（`overlay/foliaIosHarness.tsx` 的读数契约 + `ios/App/AppTests/PlaybackLyricTests.swift`）。
 
-## 第三步清单：在 iPhone 和 iPad 模拟器复验（待执行）
+## 第三步清单：在 iPhone 和 iPad 模拟器复验（模拟器播放验收通过）
 
-**目标。** 同一个 iOS 应用包在两种模拟器上加载 Folia 原有歌词舞台，播放与 Windows 相同的 WAV/LRC，复验连续播放、暂停和双向拖动。当前仓库还没有 Xcode 工程或模拟器结果。第二步的浏览器实测补齐后，再比较双端结果。
+**目标。** 同一个 iOS 应用包在两种模拟器上加载 Folia 原有歌词舞台，播放与 Windows 相同的 WAV/LRC，复验连续播放、暂停和双向拖动。
 
-1. [ ] **固定可重建的 Web 产物。** 从第一步记录的 Folia 提交构建，保留锁文件；用 `npm ci`、`npm run build` 生成前端资源并核实入口和静态文件。将测试曲与歌词随调试包内置，提供一个点按即可播放该曲目的测试入口，沿用上游播放时钟、LRC 解析和舞台。正式文件导入留到曲库阶段。
-2. [ ] **建立 Capacitor 容器。** 在本仓库记录实际使用的 Node、Capacitor 和 Xcode 版本，锁定匹配的 core、CLI 和 iOS 包版本。设置应用标识及指向 Web 产物的 `webDir`；首次运行 `npx cap add ios`，以后每次 Web 构建后运行 `npx cap sync ios`。将原生工程和共享 scheme 纳入版本控制。关闭 Windows 开发服务器后启动应用，以确认舞台及测试素材从包内加载。
-3. [ ] **准备 macOS 执行环境。** 在可用的远程 Mac 或 macOS CI 上运行 `xcodebuild -version`、`xcrun simctl list devices available`。用 `xcodebuild -list` 配合实际工程或 workspace 找到共享 scheme；分别记录一台 iPhone、一台 iPad 的设备名、系统版本和 UDID。当前仓库尚未配置远端或 CI，首次交接需记录实际使用的运行环境。
-4. [ ] **分别构建和启动。** 用实际 scheme 与 `-destination "platform=iOS Simulator,id=<UDID>"` 指定设备。交互验证可在 Xcode 中选对应模拟器运行；CI 使用包含启动及播放断言的 UI 测试目标，分别运行 `xcodebuild test`，给两次运行指定不同的 `-resultBundlePath`。逐台确认可打开测试曲、进入歌词舞台、看到进度推进。
-5. [ ] **逐台复跑第二步四组操作。** 在 1×、0 ms 偏移下，核对 2/10/18 秒三行歌词；在 10 秒暂停 5 秒；恢复后拖到 18 秒，再反向拖回 2 秒。每次记下操作后的播放位置、实际高亮行和是否继续播放。iPhone 竖屏和 iPad 横屏分别留一份位置与歌词可辨认的截图或录屏。无可监听音频输出的 runner 单列听感为待测。
-6. [ ] **完成交接。** 记录提交 SHA、构建命令、两台设备的结果及证据路径。只有构建日志时登记为“已构建”；两端各自通过四组操作后登记为“模拟器播放验收通过”。任一端失败时，保留首次出错的位置、实际歌词及控制台错误。锁屏、系统中断和真机后台播放在后续里程碑验证。
+**结论。** **模拟器播放验收通过**：iPhone 17 Pro 竖屏与 iPad Pro 13-inch (M5) 横屏在 GitHub Actions 的 macOS runner 上各自跑完四组操作，两台 `#debug-result` 都是 `PASS`，XCUITest 均 `Executed 1 test, with 0 failures (0 unexpected)`。听感、锁屏、系统中断、真机后台播放和文件导入仍是待验项（见第 6 条）。
+
+1. [x] **固定可重建的 Web 产物。** `npm.cmd run web:build`（`scripts/build-web.mjs`）先断言上游检出等于锁定提交 `a82d000d077e4731427bff895db5dc6b3c3c8c7b`，把测试曲与 LRC 复制进上游 `public/debug/`、把调试台写入 `src/debug/foliaIosHarness.tsx`，并在 `src/index.tsx` 追加 `// folia-ios-debug-harness:begin/end` 补丁（预置 localStorage 关掉首次启动弹窗，只在 `VITE_FOLIA_FIXTURE=1` 时挂载调试台），以 `ELECTRON=true` 构建相对路径资源（上游 `vite.config.ts:208`），剥掉 `<script id="vite-plugin-pwa:register-sw">`（WKWebView 内没有 Service Worker；代价是封面走 `/__folia_cover/` 的路径不渲染，已接受），拷进 `app/web`，最后 `npx cap sync ios`。CI 用 `FOLIA_WEB_REF` 指向它自己按固定提交检出的副本。构建记录 `docs/handoff/m3-web-build.json`，`package-lock.json` 已入库。测试曲不经文件选择器：`scripts/build-web.mjs` 生成 `src/debug/fixtureData.ts`（LRC 文本 + WAV base64 共 2,822,460 字符），调试台把 base64 解码成干净 `ArrayBuffer` 的 `Blob` 再 `URL.createObjectURL`（可 seek），因为在 `localhost://` 自定义 scheme 下 `fetch` 包内文件返回 `Error: 测试曲 HTTP 0`。播放入口是调试台的「播放测试曲」按钮，播放时钟、LRC 解析和舞台全部沿用上游的 `<audio>` + `usePlaybackStore`。
+2. [x] **建立 Capacitor 容器。** Node 24（runner 实测 `v24.22.3`）、Capacitor 9.0.0（`@capacitor/core`、`@capacitor/ios`、`@capacitor/cli` 全部锁死）、Xcode 16.4（Build 16F6）。`capacitor.config.ts` 是唯一事实来源：`appId: top.izuna.folia.ios`、`appName: Folia`、`webDir: app/web`、`ios.scheme: 'localhost'`。iOS 工程用 SwiftPM，`ios/App/CapApp-SPM/Package.swift` 以 `path: "../../../node_modules/@capacitor/ios"` 解析 Capacitor，所以 CI 必须先 `npm ci`；`@capacitor/ios` 的 `Package.swift` 是 `swift-tools-version: 6.0`，需要 Xcode 16+，因此 runner 标签定为 `macos-15`。原生工程、共享 scheme `ios/App/App.xcodeproj/xcshareddata/xcschemes/App.xcscheme` 与 UI 测试目标都已入库；`scripts/ios-add-tests.mjs` 改写 `ios/App/App.xcodeproj/project.pbxproj`（新增 `AppTests` XCUITest 目标：Manual signing、`CODE_SIGN_IDENTITY "-"`、`TEST_TARGET_NAME App`）并无条件重写 `ios/App/AppTests/PlaybackLyricTests.swift`，脚本本身就是测试代码的事实来源。容器能力已核对：`node_modules/@capacitor/ios/Sources/Capacitor/CAPBridgeViewController.swift:129,132` 免手势播放、`WebViewAssetHandler.swift:71-85` 把 `Range` 转成 `Content-Range`/`Accept-Ranges`（拖动可用）。Windows 开发服务器关闭后模拟器仍能从包内加载舞台与测试曲。
+3. [x] **macOS 执行环境（GitHub Actions macOS runner）。** workflow `.github/workflows/ios-simulator.yml`：push 到 `master` 自动触发，也可手动指定 runner 标签。实测环境 `macos-15-arm64`、macOS 15.8.2（24H232）、镜像 20261123.0558.1、Runner 2.338.2、Xcode 16.4（Build 16F6，`/Applications/Xcode_16.4.app`）、node v24.22.3、git 2.56.1。`scripts/ios-sim-list.mjs` 改用 `simctl list devices available --json` + `list runtimes --json`（文本输出里运行时标题写作 `-- iOS 18.5 --`、没有 `available` 标记，按文本解析会报 `可用模拟器里没同时找到 iPhone 和 iPad（找到 0 台）`），报告写入 `docs/handoff/ci-run11/ios-sim-iphone-portrait/sim-devices-iphone-portrait.json`：可用 93 台，运行时 iOS 18.5/18.6/26.0/26.1/26.2；选定 **iPhone 17 Pro**（iOS 26.2，UDID `40A21894-B2EA-46E8-86C3-96B6C28B749F`）与 **iPad Pro 13-inch (M5)**（iOS 26.2，UDID `E90749F9-1A49-4D08-B760-75F104D88418`）。`xcodebuild -list` 确认 scheme `App` 覆盖 `App` 与 `AppTests`。本机没有 macOS，`192.168.1.5` 是路由器/NAS（SSH `Permission denied`，10 次尝试锁 120 分钟），`~/.dsh` 也没有 macOS runner 配置，因此模拟器验证由 macOS CI 承担。
+4. [x] **分别构建和启动。** 两台分别执行 `xcodebuild build -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination "platform=iOS Simulator,id=$SIM_UDID" -derivedDataPath ios/App/build CODE_SIGNING_ALLOWED=NO`（产物落在 `ios/App/build/Build/Products/Debug-iphonesimulator/App.app`），`node scripts/ios-smoke.mjs` 安装并启动 `top.izuna.folia.ios`、截图并断言进程存活：两台 `deviceStatus: Booted`、`processAlive: true`。冒烟证据 `docs/handoff/ci-run11/ios-sim-iphone-portrait/smoke-iphone-portrait.png`（竖屏舞台 + 调试台按钮）与 `docs/handoff/ci-run11/ios-sim-ipad-landscape/smoke-ipad-landscape.png`；对应的 `smoke-*.json` 记录 UDID、启动时刻与进程状态。随后分别 `xcodebuild test`，各用独立 `-resultBundlePath`。
+5. [x] **逐台复跑第二步四组操作（1×、0 ms 偏移）。** 判定放在页面里：调试台以 200 ms 采样，按位置所属歌词段落判行，把每条结果写成持久读数；Swift 只负责点按钮再等读数（`waitForReadout`），因为 XCUITest 每次取元素约 0.55 s，用它卡 ±0.6 s 时间窗会跑穿 24 秒测试曲并让应用停在 `store=IDLE`。方向按设备 idiom 判定：step `env` 里的 `FOLIA_ORIENT` 传不进模拟器里的测试进程（run 9/10 两台都读到空，iPad 实际跑成竖屏），故 `.pad → landscape`，本次日志 `FOLIA-EVIDENCE 生效方向 landscape（FOLIA_ORIENT=空）` 证明 iPad 这轮确为横屏。逐条读数和结论见下表，两台 `FOLIA-EVIDENCE 最终结论 PASS`。截图：`docs/handoff/ci-run11/ios-sim-iphone-portrait/stage-portrait.png`（iPhone 竖屏，舞台显示「起点」、进度约 00:02、调试台读数与 `PASS` 同框）、`docs/handoff/ci-run11/ios-sim-ipad-landscape/stage-landscape.png`（iPad Pro 13 英寸横屏，显示「起点」与进度条 `00:02 / 00:24`）、暂停态 `stage-pause-portrait.png` 与 `stage-pause-landscape.png`。runner 没有可监听音频输出，听感单列待测。
+6. [x] **完成交接（模拟器侧）。** 最终通过的提交 `50ccd58`（判定内置于调试台：`b284125`；证据落盘：`b3fcd91`；方向修正：`50ccd58`），workflow 运行 46578019490 两个 job 均 `success`，构建命令见第 4 条，两台结果与证据路径见第 5 条与下表。**待验项**：runner 无音频输出 → 听感未评；锁屏信息、媒体控制、系统音频中断与恢复、真机后台播放留到后续里程碑；正式文件导入（`window.showDirectoryPicker()`，上游 `src/services/localMusicService.ts:287`）在浏览器自动化通道里喂不进目录，仍属里程碑 2 的人工验证项。
 
 | 平台 | 启动舞台 | 连续播放 | 暂停保持 | 向后段拖动 | 向开头拖动 | 证据 |
 | --- | --- | --- | --- | --- | --- | --- |
-| iPhone 模拟器 | 待测 | 待测 | 待测 | 待测 | 待测 | — |
-| iPad 模拟器 | 待测 | 待测 | 待测 | 待测 | 待测 | — |
+| iPhone 17 Pro（iOS 26.2，竖屏，UDID `40A21894-…B749F`） | 通过（冒烟截图见舞台与调试台） | 通过：`检查点 结果: 2秒=起点 10秒=中段 18秒=终段`，记录时 `t=17.92\|paused=0\|store=PLAYING\|idx=4` | 通过：`暂停5秒 结果: 保持 中段区间 t=10.56 歌词=中段 未变化`（`paused=1\|store=PAUSED`） | 通过：`拖到10秒 结果: 中段 t=10.10`、`拖到18秒 结果: 终段 t=18.00` | 通过：`拖回2秒 结果: 起点 t=2.02`，随后继续播放 | `docs/handoff/ci-run11/ios-sim-iphone-portrait/`：`ops-iphone-portrait.json`、`test-iphone-portrait.log`、`stage-portrait.png`、`stage-pause-portrait.png`、`smoke-iphone-portrait.png`、`build-iphone-portrait.log` |
+| iPad Pro 13-inch (M5)（iOS 26.2，横屏，UDID `E90749F9-…88418`） | 通过（冒烟截图见舞台与调试台） | 通过：`检查点 结果: 2秒=起点 10秒=中段 18秒=终段`，记录时 `t=18.64\|paused=0\|store=PLAYING\|idx=4` | 通过：`暂停5秒 结果: 保持 中段区间 t=11.63 歌词=...... 未变化`（位置不动、显示行不变；11.63 秒属中段句间幕间行，所属段落仍是中段） | 通过：`拖到10秒 结果: 中段 t=10.00`、`拖到18秒 结果: 终段 t=18.09` | 通过：`拖回2秒 结果: 起点 t=2.02`，随后继续播放 | `docs/handoff/ci-run11/ios-sim-ipad-landscape/`：`ops-ipad-landscape.json`、`test-ipad-landscape.log`、`stage-landscape.png`、`stage-pause-landscape.png`、`smoke-ipad-landscape.png`、`build-ipad-landscape.log` |
+
+同一轮四组操作此前已在 Windows 的容器形态产物上连续三轮 `PASS`（第二步表），模拟器两条链路是独立复现，不是复用同一份读数。
+
+**CI 迭代记录（一次只改一个变量，失败原文）。** 运行 1 `/bin/sh: npx.cmd: command not found` + `Command failed: npm.cmd run build` status 127 → 脚本按 `process.platform` 分支（Windows 才用 `.cmd` 且需 `shell: true`）。运行 2 `可用模拟器里没同时找到 iPhone 和 iPad（找到 0 台）` → 改 JSON 解析。运行 3 `[error] 找不到已构建的 App：ios/App/build/Debug-iphonesimulator/App.app` → 产物路径含 `Build/Products`。运行 4 `simctl terminate … found nothing to terminate`（NSPOSIXErrorDomain code 3）→ 容忍空进程。运行 5 `Unrecognized subcommand: listdevices` 与 `FAIL 调试台初始化失败: Error: 测试曲 HTTP 0` → 修正设备状态查询、并把测试曲内置进包。运行 6/7 `Testing cancelled because the build failed.` exit 65，`'elementBoundByIndex' has been renamed to 'element(boundBy:)'`、`Value of type 'XCUIScreenshot' has no member 'representation'` → 修 Swift 写法并按 label 定位 WKWebView 控件。运行 8 iPhone `passed (40.497 s)`、iPad `failed (42.220 s)`：`Error Domain=folia Code=2 "等待 2.0s 超时，当前状态: t=24.00|paused=1|line=|pick=|store=IDLE|idx=-1"` → 把判定移进调试台读数（运行 9 起两台通过）。运行 10 通过但两台方向都记为 `portrait` → 按设备 idiom 判方向（运行 11 通过且 iPad 为横屏）。另有推送被拒 `! [remote rejected] master -> master (pre-receive hook declined)`，原因是 `.xcresult` 里单个数据块 145,756,033 B 超过 GitHub 100 MB 上限，现已把 `docs/handoff/**/*.xcresult/` 与 `syslog-*.txt` 加入 `.gitignore`。
