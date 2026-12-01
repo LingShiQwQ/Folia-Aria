@@ -46,31 +46,33 @@ final class PlaybackLyricTests: XCTestCase {
 
         // 计时判定全部在页面里做（200ms 采样）并写成持久读数：模拟器里每次控件查询要
         // 0.5 秒以上，Swift 追 0.6 秒的时间窗必然漏窗（iPad 横屏上一版就是这么超时的）。
-        play.tap()
+        XCTAssertTrue(tapUntilState("debug-play", "paused=0", timeout: 25),
+                      "点了「播放测试曲」但 debug-state 始终没有 paused=0，测试曲没播起来")
 
         // 操作 1：顺播，调试台自动记录 2 / 10 / 18 秒三个检查点的歌词行。
         let checkpoints = try waitForReadout("debug-checkpoints", "检查点 结果:", ["起点", "中段", "终段"], timeout: 90)
         record("顺播2/10/18秒", checkpoints)
 
         // 操作 2：拖到 10 秒，应命中中段。
-        button("debug-seek-10").tap()
+        tapOp("debug-seek-10", readoutId: "debug-op-forward", readoutLabel: "拖到10秒")
         let forward = try waitForReadout("debug-op-forward", "拖到10秒 结果:", ["中段"], timeout: 45)
         record("拖到10秒", forward)
 
         // 操作 3：暂停 5 秒，位置和歌词行都不变。
-        button("debug-pause").tap()
+        tapOp("debug-pause", readoutId: "debug-op-pause", readoutLabel: "暂停5秒")
         let held = try waitForReadout("debug-op-pause", "暂停5秒 结果:", ["保持", "中段"], timeout: 45)
         record("暂停5秒保持", held)
         screenshot(named: "stage-pause-\(orientation)")
 
         // 操作 4：恢复并拖到 18 秒，应命中终段。
-        button("debug-resume").tap()
-        button("debug-seek-18").tap()
+        XCTAssertTrue(tapUntilState("debug-resume", "paused=0", timeout: 15),
+                      "点了「恢复」但 debug-state 没有 paused=0，没续播")
+        tapOp("debug-seek-18", readoutId: "debug-op-back18", readoutLabel: "拖到18秒")
         let back18 = try waitForReadout("debug-op-back18", "拖到18秒 结果:", ["终段"], timeout: 45)
         record("恢复后拖到18秒", back18)
 
         // 操作 5：拖回 2 秒，应回到起点。
-        button("debug-seek-2").tap()
+        tapOp("debug-seek-2", readoutId: "debug-op-back2", readoutLabel: "拖回2秒")
         let back2 = try waitForReadout("debug-op-back2", "拖回2秒 结果:", ["起点"], timeout: 45)
         record("拖回2秒", back2)
 
@@ -85,6 +87,39 @@ final class PlaybackLyricTests: XCTestCase {
 
     private func button(_ name: String) -> XCUIElement {
         return element(name, label: buttonLabels[name] ?? name)
+    }
+
+    /// 点一次按钮并确认页面收到：该操作的读数必须离开挂载时的占位文本。
+    /// 上一版 iPhone 把「拖到18秒」点成了上一行的「拖到10秒」（面板每 200ms 改写文本，
+    /// 查到的按钮矩形过期；syslog 里只有 seek 10，从未出现 seek 18），
+    /// 所以每次点击都要先验真伪，没收到就重试。
+    private func tapOp(_ name: String, readoutId: String, readoutLabel: String) {
+        let placeholder = "\(readoutLabel) 结果: 等待中"
+        for attempt in 1...3 {
+            button(name).tap()
+            let deadline = Date().addingTimeInterval(4)
+            while Date() < deadline {
+                let text = readout(readoutId, NSPredicate(format: "label BEGINSWITH %@", "\(readoutLabel) 结果:"))
+                if !text.isEmpty && text != placeholder { return }
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+            log("\(name) 第 \(attempt) 次点击没被页面接收，重试")
+        }
+    }
+
+    /// 点一次按钮并确认 debug-state 出现期望片段（恢复播放看 paused=0）。
+    @discardableResult
+    private func tapUntilState(_ name: String, _ want: String, timeout: TimeInterval) -> Bool {
+        for attempt in 1...3 {
+            button(name).tap()
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                if stateText().contains(want) { return true }
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+            log("\(name) 第 \(attempt) 次点击后读数里没有 \(want)")
+        }
+        return false
     }
 
     private func element(_ identifier: String, label: String) -> XCUIElement {

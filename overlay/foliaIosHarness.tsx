@@ -174,11 +174,25 @@ function setReadout(id: string, text: string): void {
     el.setAttribute('aria-label', text);
 }
 
-/** 开始观察一项操作：先把读数改成等待中，命中时由采样循环改写为结果。 */
+/** 一项操作从触发到命中的过程记录，用于「点了没生效就再点一次」。 */
+type OpAttempt = { lastSeekAt: number; seeks: number };
+const opAttempts = new Map<OpKey, OpAttempt>();
+
+/** 挂载时每条操作读数的占位文本；Swift 用它判断点击是否真的进了页面。 */
+function placeholderText(key: OpKey): string {
+    return `${OPS[key].label} 结果: 等待中`;
+}
+
+/** 开始观察一项操作：读数带上请求位置和当前 t，命中时由采样循环改写为结果。 */
 function startOp(key: OpKey): void {
     activeOp = key;
     delete opResults[key];
-    setReadout(OPS[key].readout, `${OPS[key].label} 结果: 等待中`);
+    opAttempts.set(key, { lastSeekAt: Date.now(), seeks: 0 });
+    const t = audioElement()?.currentTime ?? 0;
+    setReadout(
+        OPS[key].readout,
+        `${OPS[key].label} 结果: 等待中（请求 ${OPS[key].target ?? '—'} 当前 t=${t.toFixed(2)}）`,
+    );
 }
 
 function finishOp(key: OpKey, text: string): void {
@@ -213,12 +227,41 @@ function pause(): void {
 function seek(seconds: number): void {
     const audio = audioElement();
     if (!audio) { debug.failures.push('找不到 <audio> 元素'); return; }
-    audio.currentTime = seconds;
+    const key = OP_KEYS.find((k) => OPS[k].target === seconds);
+    try {
+        audio.currentTime = seconds;
+    } catch (error) {
+        if (key) finishOp(key, `${OPS[key].label} 结果: 未完成 位置设置失败 ${String(error)}`);
+        debug.failures.push(`seek(${seconds}) 失败: ${String(error)}`);
+        return;
+    }
     if (audio.paused) {
         void audio.play().then(() => setPlayerState(PlayerState.PLAYING));
     }
-    const key = OP_KEYS.find((k) => OPS[k].target === seconds);
     if (key) startOp(key);
+}
+
+/** 目标位置迟迟不到就自己再设一次位置：WKWebView 的 seek 偶发不落地，
+ *  单靠 Swift 重拍按钮没用（按钮点了，是媒体元素没接受位置）。 */
+function retrySeek(activeKey: OpKey, t: number): void {
+    const op = OPS[activeKey];
+    if (op.target === null) return;
+    const attempt = opAttempts.get(activeKey) ?? { lastSeekAt: Date.now(), seeks: 0 };
+    if (Date.now() - attempt.lastSeekAt < 3000 || attempt.seeks >= 5) return;
+    attempt.seeks += 1;
+    attempt.lastSeekAt = Date.now();
+    const audio = audioElement();
+    if (!audio) return;
+    try {
+        audio.currentTime = op.target;
+        if (audio.paused) void audio.play().then(() => setPlayerState(PlayerState.PLAYING));
+    } catch {
+        /* 设位置失败就等下一轮采样 */
+    }
+    setReadout(
+        op.readout,
+        `${op.label} 结果: 等待中（重试 ${attempt.seeks} 请求 ${op.target} 当前 t=${t.toFixed(2)}）`,
+    );
 }
 
 function stateLine(): string {
@@ -252,7 +295,13 @@ function mount(): void {
     if (panel) return;
     panel = document.createElement('div');
     panel.id = 'folia-debug-panel';
-    panel.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:99999;font:12px/1.5 monospace;background:rgba(0,0,0,.72);color:#fff;padding:8px 10px;border-radius:8px;max-width:60vw';
+    // 面板高度写死：读数每 200 ms 改写文本，高度若跟着内容长，XCUITest 查到的按钮
+    // 矩形就会过期——上一版 iPhone 就是这么把「拖到18秒」点成了上一行的「拖到10秒」。
+    panel.style.cssText = 'position:fixed;left:8px;right:8px;bottom:8px;height:38vh;z-index:99999;display:flex;flex-direction:column;gap:6px;background:rgba(0,0,0,.78);color:#fff;padding:8px;border-radius:10px;font:12px/1.4 monospace';
+    const actions = document.createElement('div');
+    actions.id = 'debug-actions';
+    actions.style.cssText = 'flex:0 0 auto;display:flex;flex-wrap:wrap;gap:6px';
+    panel.appendChild(actions);
     const buttons: Array<[string, string, () => void]> = [
         ['debug-play', '播放测试曲', () => { void loadFixture().then(play, (e: unknown) => debug.failures.push(String(e))); }],
         ['debug-pause', '暂停', pause],
@@ -266,30 +315,41 @@ function mount(): void {
         b.id = name;
         b.setAttribute('aria-label', label);
         b.textContent = label;
-        b.style.cssText = 'display:block;margin:2px 0;padding:4px 8px;font:12px monospace';
+        b.style.cssText = 'padding:6px 10px;font:12px monospace;border:1px solid #555;border-radius:6px;background:#111;color:#fff';
         b.addEventListener('click', onClick);
-        panel.appendChild(b);
+        actions.appendChild(b);
     }
+    // 读数区高度固定、内部滚动：文本变长不会挪动上面那排按钮。
+    const readouts = document.createElement('div');
+    readouts.id = 'debug-readouts';
+    readouts.style.cssText = 'flex:1 1 auto;overflow-y:auto;overflow-x:hidden';
+    panel.appendChild(readouts);
+    const rowStyle = 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
     const state = document.createElement('div');
     state.id = 'debug-state';
     state.setAttribute('aria-label', 'empty');
-    panel.appendChild(state);
+    state.style.cssText = rowStyle;
+    readouts.appendChild(state);
     const line = document.createElement('div');
     line.id = 'debug-line';
-    panel.appendChild(line);
+    line.style.cssText = rowStyle;
+    readouts.appendChild(line);
     const checkpoints = document.createElement('div');
     checkpoints.id = 'debug-checkpoints';
     checkpoints.setAttribute('aria-label', '检查点 结果: 等待中');
-    panel.appendChild(checkpoints);
+    checkpoints.style.cssText = rowStyle;
+    readouts.appendChild(checkpoints);
     for (const key of OP_KEYS) {
         const row = document.createElement('div');
         row.id = OPS[key].readout;
-        row.setAttribute('aria-label', `${OPS[key].label} 结果: 等待中`);
-        panel.appendChild(row);
+        row.setAttribute('aria-label', placeholderText(key));
+        row.style.cssText = rowStyle;
+        readouts.appendChild(row);
     }
     const result = document.createElement('div');
     result.id = 'debug-result';
-    panel.appendChild(result);
+    result.style.cssText = rowStyle;
+    readouts.appendChild(result);
     document.body.appendChild(panel);
 
     window.setInterval(() => {
@@ -350,6 +410,8 @@ function mount(): void {
                     if (segment.includes(op.want)) {
                         finishOp(activeOp, `${op.label} 结果: ${op.want} t=${t.toFixed(2)}`);
                     }
+                } else {
+                    retrySeek(activeOp, t);
                 }
             }
         }
