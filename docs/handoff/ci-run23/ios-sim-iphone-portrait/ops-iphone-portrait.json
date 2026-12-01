@@ -1,0 +1,77 @@
+{
+  "device" : "iPhone 17 Pro",
+  "orientation" : "portrait",
+  "records" : [
+    {
+      "state" : "t=18.34|paused=0|line=终段|pick=终段|store=PLAYING|idx=4",
+      "op" : "顺播2\/10\/18秒",
+      "detail" : "检查点 结果: 2秒=起点 10秒=中段 18秒=终段",
+      "line" : "终段 \/ 终段",
+      "test" : "播放四项"
+    },
+    {
+      "detail" : "拖到10秒 结果: 中段 t=10.04",
+      "test" : "播放四项",
+      "line" : "中段 \/ 中段",
+      "op" : "拖到10秒",
+      "state" : "t=10.41|paused=0|line=中段|pick=中段|store=PLAYING|idx=2"
+    },
+    {
+      "detail" : "暂停5秒 结果: 保持 中段区间 t=11.08 歌词=...... 未变化",
+      "state" : "t=11.08|paused=1|line=......|pick=......|store=PAUSED|idx=3",
+      "op" : "暂停5秒保持",
+      "test" : "播放四项",
+      "line" : "...... \/ ......"
+    },
+    {
+      "test" : "播放四项",
+      "detail" : "拖到18秒 结果: 终段 t=18.00",
+      "op" : "恢复后拖到18秒",
+      "line" : "终段 \/ 终段",
+      "state" : "t=18.40|paused=0|line=终段|pick=终段|store=PLAYING|idx=4"
+    },
+    {
+      "state" : "t=2.41|paused=0|line=起点|pick=起点|store=PLAYING|idx=0",
+      "op" : "拖回2秒",
+      "test" : "播放四项",
+      "detail" : "拖回2秒 结果: 起点 t=2.10",
+      "line" : "起点 \/ 起点"
+    },
+    {
+      "op" : "导入测试曲",
+      "detail" : "导入 结果: 1 首 m2-sync.wav 时长=24000ms 歌词=有 ref=1C2C65C3-E682-4C1A-86AE-D68B6F387708.wav",
+      "test" : "导入续播",
+      "state" : "t=0.00|paused=1|line=起点|pick=起点|store=PAUSED|idx=0",
+      "line" : "起点 \/ 起点"
+    },
+    {
+      "op" : "读曲库",
+      "line" : "起点 \/ 起点",
+      "test" : "导入续播",
+      "detail" : "曲库 结果: 1 首 原生=1 沙盒文件=2 歌词=有",
+      "state" : "t=0.00|paused=1|line=起点|pick=起点|store=PAUSED|idx=0"
+    },
+    {
+      "detail" : "导入曲播放 结果: 起点 t=0.00 显示=起点 src=blob:capacitor:\/\/l",
+      "state" : "t=0.39|paused=0|line=起点|pick=起点|store=PLAYING|idx=0",
+      "op" : "播放导入曲",
+      "test" : "导入续播",
+      "line" : "起点 \/ 起点"
+    },
+    {
+      "test" : "导入续播",
+      "detail" : "曲库 结果: 1 首 原生=1 沙盒文件=2 歌词=有",
+      "state" : "t=0.00|paused=1|line=起点|pick=起点|store=PAUSED|idx=0",
+      "op" : "重启后读曲库",
+      "line" : "起点 \/ 起点"
+    },
+    {
+      "op" : "重启后播放导入曲",
+      "state" : "t=0.39|paused=0|line=起点|pick=起点|store=PLAYING|idx=0",
+      "line" : "起点 \/ 起点",
+      "detail" : "导入曲播放 结果: 起点 t=0.00 显示=起点 src=blob:capacitor:\/\/l",
+      "test" : "导入续播"
+    }
+  ],
+  "final" : "FAIL got=[\"起点\",\"中段\",\"\"] pauseHeld=no ops=[\"未完成\",\"未完成\",\"未完成\",\"未完成\"]"
+}

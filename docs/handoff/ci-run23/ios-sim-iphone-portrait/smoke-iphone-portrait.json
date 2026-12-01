@@ -1,0 +1,35 @@
+{
+  "label": "iphone-portrait",
+  "udid": "40A21894-B2EA-46E8-86C3-96B6C28B749F",
+  "bundleId": "top.izuna.folia.ios",
+  "appPath": "/Users/runner/work/Folia-iOS/Folia-iOS/ios/App/build/Build/Products/Debug-iphonesimulator/App.app",
+  "launchedAt": "2026-12-01T09:24:42.444Z",
+  "settleMs": 12000,
+  "bootWaitMs": 120000,
+  "steps": [
+    {
+      "step": "设备状态",
+      "value": "Booted"
+    },
+    {
+      "step": "安装",
+      "value": "/Users/runner/work/Folia-iOS/Folia-iOS/ios/App/build/Build/Products/Debug-iphonesimulator/App.app"
+    },
+    {
+      "step": "launch",
+      "value": "top.izuna.folia.ios: 8620"
+    },
+    {
+      "step": "截图",
+      "value": "/Users/runner/work/Folia-iOS/Folia-iOS/docs/handoff/ios-sim/smoke-iphone-portrait.png"
+    },
+    {
+      "step": "应用进程",
+      "value": "存活"
+    }
+  ],
+  "screenshot": "/Users/runner/work/Folia-iOS/Folia-iOS/docs/handoff/ios-sim/smoke-iphone-portrait.png",
+  "processAlive": true,
+  "deviceStatus": "Booted",
+  "finishedAt": "2026-12-01T09:25:53.823Z"
+}

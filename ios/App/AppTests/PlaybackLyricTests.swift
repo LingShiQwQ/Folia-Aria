@@ -18,6 +18,10 @@ final class PlaybackLyricTests: XCTestCase {
         "debug-import": "导入测试曲到曲库",
         "debug-library": "读曲库",
         "debug-import-play": "播放导入曲",
+        "debug-audio": "启动系统音频",
+        "debug-remote-pause": "模拟锁屏暂停",
+        "debug-remote-seek": "模拟锁屏拖到10秒",
+        "debug-lockinfo": "读锁屏信息",
     ]
 
     override func setUp() {
