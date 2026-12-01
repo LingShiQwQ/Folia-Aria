@@ -25,6 +25,9 @@ platform="$(/usr/libexec/PlistBuddy -c 'Print :DTPlatformName' "$app/Info.plist"
 test -s "$app/public/index.html"
 mkdir "$work/Payload"
 ditto "$app" "$work/Payload/App.app"
+cp "$repo/LICENSE" "$work/Payload/App.app/LICENSE"
+printf 'Folia iOS source: https://github.com/LingShiQwQ/Folia-iOS/tree/%s\nUpstream Folia: https://github.com/chthollyphile/folia-major/tree/%s\n' \
+  "$(git rev-parse HEAD)" "$(git -C "$FOLIA_WEB_REF" rev-parse HEAD)" > "$work/Payload/App.app/SOURCE.txt"
 (cd "$work" && /usr/bin/zip -qry Folia-unsigned.ipa Payload)
 unzip -tq "$work/Folia-unsigned.ipa"
 mkdir -p "$repo/dist"
