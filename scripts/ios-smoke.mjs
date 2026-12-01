@@ -35,7 +35,17 @@ function simctl(args, allowFail = false) {
     }
 }
 
-const appPath = flag('--app', resolve(ROOT, 'ios/App/build/Debug-iphonesimulator/App.app'));
+// xcodebuild -derivedDataPath <dir> 把产物放到 <dir>/Build/Products/<config>-iphonesimulator/
+function findApp(derived) {
+    const candidates = [
+        resolve(derived, 'Build/Products/Debug-iphonesimulator/App.app'),
+        resolve(derived, 'Debug-iphonesimulator/App.app'),
+    ];
+    for (const c of candidates) if (existsSync(c)) return c;
+    return candidates[0];
+}
+
+const appPath = flag('--app') ?? findApp(resolve(ROOT, flag('--derived', 'ios/App/build')));
 if (!existsSync(appPath)) {
     console.error(`[error] 找不到已构建的 App：${appPath}\n先跑 xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination "platform=iOS Simulator,id=${udid}" build`);
     process.exit(1);

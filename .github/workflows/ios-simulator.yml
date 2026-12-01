@@ -104,7 +104,8 @@ jobs:
           node scripts/ios-smoke.mjs \
             --udid "$SIM_UDID" \
             --label ${{ matrix.label }} \
-            --app ios/App/build/Debug-iphonesimulator/App.app \
+            --derived ios/App/build \
+            --settle 12000 \
             --out "$EVIDENCE_DIR"
 
       - name: 跑四项播放操作 XCUITest
