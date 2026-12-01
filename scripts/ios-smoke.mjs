@@ -45,6 +45,14 @@ function findApp(derived) {
     return candidates[0];
 }
 
+function deviceState(target) {
+    const json = JSON.parse(simctl(['list', 'devices', '-j']));
+    for (const list of Object.values(json.devices ?? {})) {
+        for (const d of list ?? []) if (d.udid === target) return d.state ?? 'unknown';
+    }
+    return 'unknown';
+}
+
 const appPath = flag('--app') ?? findApp(resolve(ROOT, flag('--derived', 'ios/App/build')));
 if (!existsSync(appPath)) {
     console.error(`[error] 找不到已构建的 App：${appPath}\n先跑 xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination "platform=iOS Simulator,id=${udid}" build`);
@@ -68,6 +76,11 @@ execFileSync('node', ['-e', `Atomics.wait(new Int32Array(new SharedArrayBuffer(4
 
 const shot = resolve(outDir, `smoke-${label}.png`);
 simctl(['io', udid, 'screenshot', shot]);
+
+// 进程还在，说明启动后没有闪退（真正的播放断言由 AppTests 负责）。
+const launchctlOut = simctl(['spawn', udid, 'launchctl', 'list'], true);
+const processAlive = launchctlOut.includes(bundleId);
+
 const report = {
     label,
     udid,
@@ -76,7 +89,13 @@ const report = {
     launchedAt: new Date().toISOString(),
     settleMs,
     screenshot: shot,
-    deviceStatus: simctl(['listdevices', '-j']).includes(udid) ? 'booted-or-known' : 'unknown',
+    deviceStatus: deviceState(udid),
+    processAlive,
 };
 writeFileSync(resolve(outDir, `smoke-${label}.json`), JSON.stringify(report, null, 2), 'utf8');
-console.log(`[ok] 启动成功，截图：${shot}`);
+console.log(`[ok] 截图：${shot}`);
+console.log(`[ok] 设备状态 ${report.deviceStatus}，应用进程 ${processAlive ? '存活' : '已退出'}`);
+if (!processAlive) {
+    console.error('[error] 启动后应用进程不在，可能闪退');
+    process.exit(1);
+}
