@@ -55,4 +55,10 @@
 - `device-upstream` 与 `device-sonnet` 都因此跑起来并 success，两包里确实带着目录导入：预览包 `assets/localMusicService-DsPdRkQe.js` 有 `pickFolder`、`assets/bootstrap-BXJR4g_j.js` 有「导入目录」；旧布局包 `assets/seekTrace-DTYwMUi7.js` 有 `pickFolder`、`assets/bootstrap-BZJyvjEF.js` 有「导入目录」。也就是说真机点「导入目录」这条路径在包里是活的，剩下的就是负责人手感。
 - 构建号规则同日改了：两个 job 的 `FOLIA_IPA_BUILD` 默认都取 `github.run_number`，两包同号（见 `docs/handoff/sonnet-preview-round.md`）。这一版仍是 3／2，从下一次推送起同号。
 
+## CI 第三轮结果（run 46737451793，head `aac8496`，run 序号 13，三个 job 全绿）
+
+- 同号规则生效：两包 `SOURCE.txt` 都写 `Build version: 13`，`Info.plist` 的 `CFBundleVersion` 同为 13，因此预览包与回退包可以互相覆盖安装而不被判降级。
+- 目录导入仍在两包里：预览包 `assets/localMusicService-DsPdRkQe.js` 有 `pickFolder`、`assets/bootstrap-BXJR4g_j.js` 有「导入目录」；旧布局包 `assets/seekTrace-DTYwMUi7.js` 有 `pickFolder`、`assets/bootstrap-BZJyvjEF.js` 有「导入目录」。
+- 逐包核对记录在 `docs/handoff/ci-run-46737451793/verify.txt`（下载的 ipa 与解包目录放在被忽略的 `dist/ci-run-46737451793/`，不进仓库）。
+
 

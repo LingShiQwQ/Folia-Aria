@@ -34,10 +34,11 @@
 
 `device-ipa` 工作流现在有两个 job：推送分支时 `device-upstream` 与 `device-sonnet` 各跑一次 macOS 构建，分别产出工件 `Folia-device-IPA`（`Folia-unsigned.ipa`，旧布局）与工件 `Folia-sonnet-preview-IPA`（`Folia-sonnet-preview.ipa`，新样式）；两个 job 还都 `needs: scan-tests`，整目录扫描单测不过就不出包。手动 Run workflow 时 `layout` 选 `sonnet` 就只出预览包，`ipa_name` / `build_number` 可覆盖默认值。构建号规则改了：两个 job 的 `FOLIA_IPA_BUILD` 默认都取本次 run 序号，两包同号——构建号不同会让后装的那包被当成降级，A/B 与回退就得先卸载，区分两包靠文件名与 `SOURCE.txt` 的 `Layout:` 行。app id 仍是 `top.izuna.folia.ios`，负责人可覆盖安装并与上一版对比，旧布局包保留；重签仍由负责人侧完成。注：本机的 GitHub API 对 `workflow_dispatch` 一律返回 404（GET 与 POST 其它端点正常），所以别指望脚本触发，推送即可。
 
-已出包（运行 46730305355，源码 `edb7d793af78ba3f3bc318b2746fc7208b419d37`，macos-15，`scan-tests` 与两个出包 job 均 success；这一版还按旧规则带构建号 3／2，同号规则从下一次推送生效）：
+已出包（运行 46737451793，run 序号 13，源码 `aac849680dfbe85c1f3d75849847abc0c5588572`，macos-15，`scan-tests` 与两个出包 job 均 success；同号规则已生效，两包 `Build version: 13`，逐项核对见 `docs/handoff/ci-run-46737451793/verify.txt`）：
 
-- 预览包 `dist/Folia-sonnet-preview.ipa`（工件 zip 13,926,425 字节，内层 ipa 14,315,813 字节）：`SOURCE.txt` 记 `Layout: sonnet` + Sonnet 参照提交；解包后 `Payload/App.app/public/assets/main-CIqU6t1Z.css` 同时命中根标记、`--folia-ios-safe-top` 与角标文本；`assets/bootstrap-BXJR4g_j.js` 有 `__foliaSeekCommit` 与「导入目录」，`assets/iosAudioBridge-CAqoGLny.js` 有 `folia-seek`，`assets/localMusicService-DsPdRkQe.js` 有 `pickFolder`；`index.html` 带 `viewport-fit=cover`。
-- 旧布局包 `dist/Folia-unsigned.ipa`（工件 zip 13,926,909 字节，内层 ipa 14,316,096 字节）：`SOURCE.txt` 记 `Layout: upstream`；`assets/bootstrap-BZJyvjEF.js` 有 `ios-scrubber`、`播放进度`、`data-folia-player-bar-layer`，`assets/seekTrace-DTYwMUi7.js` 有 `folia-seek` 与 `__foliaSeekRelease`；产物里搜不到 `data-folia-ios-layout` 与角标文本，回退包确实不带预览样式。
+- 预览包 `dist/Folia-sonnet-preview.ipa`（工件 zip 13,926,483 字节，内层 ipa 14,315,812 字节）：`SOURCE.txt` 记 `Layout: sonnet` + Sonnet 参照提交；解包后 `Payload/App.app/public/assets/main-CIqU6t1Z.css` 同时命中根标记、`--folia-ios-safe-top` 与角标文本；`assets/bootstrap-BXJR4g_j.js` 有 `__foliaSeekCommit` 与「导入目录」，`assets/iosAudioBridge-CAqoGLny.js` 有 `folia-seek`，`assets/localMusicService-DsPdRkQe.js` 有 `pickFolder`；`index.html` 带 `viewport-fit=cover`。这版按设计不含 `IosMusic` 首页，所以没有 `ios-scrubber`，松手基准打点只在旧布局包里齐全。
+- 旧布局包 `dist/Folia-unsigned.ipa`（工件 zip 13,926,965 字节，内层 ipa 14,316,109 字节）：`SOURCE.txt` 记 `Layout: upstream`；`assets/bootstrap-BZJyvjEF.js` 有 `ios-scrubber`、`播放进度`、`data-folia-player-bar-layer`，`assets/seekTrace-DTYwMUi7.js` 有 `folia-seek`、`__foliaSeekRelease` 与 `pickFolder`；产物里搜不到 `data-folia-ios-layout` 与角标文本，回退包确实不带预览样式。
+- 上一版两包（运行 46730305355，源码 `edb7d79`，构建号 3／2）仍可用；这一版同号 13，比两者都大，装过旧包的设备覆盖安装即可，不需要先卸载。
 - 两个包的 `build-device-ipa.sh` 第 4 步都跑过带 12 项布局标记 + 3 项跳转计时标记校验的 Web 构建，校验不过就构建失败，所以包内一定带着对应布局的样式与埋点。
 - 两包 `Info.plist` 一致：`CFBundleIdentifier = top.izuna.folia.ios`、`CFBundleShortVersionString = 1.0`、`UIBackgroundModes = [audio]`、`UIDeviceFamily = [1, 2]`（iPhone + iPad）、`MinimumOSVersion = 16.0`、`UIRequiredDeviceCapabilities = [arm64]`；`index.html` 带 `viewport-fit=cover`，安全区样式才有意义。
 
