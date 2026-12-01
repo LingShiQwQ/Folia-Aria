@@ -4,11 +4,11 @@
 
 目标是给负责人一份能自行重签、同时侧载到 iPhone 和 iPad 的本地音乐播放器 IPA。Capacitor 容器、本地文件选择器、曲库索引和系统音频桥均已有实现。
 
-**当前可交付的包：GitHub Actions 第 4 轮「Build unsigned device IPA」，run 46668164938，源码 `40f676f`，macos-15，3 分 18 秒成功。** 产物为构建工件 `Folia-device-IPA`（13,905,052 字节），解压后是 `Folia-unsigned.ipa`（14,294,354 字节），`Payload/App.app` 齐全，`App.app/SOURCE.txt` 记录源码提交 `40f676f6…` 与上游 `a82d000d…`。仓库内另存了一份副本 `dist/Folia-unsigned-40f676f.ipa`；`dist/Folia-unsigned.ipa` 是更早的本地包（不含移动端修复，见「移动端「本地」页签为什么点不动」），不要拿它侧载。仓库是公开仓库，macOS 运行器可用，不存在计费阻塞。
+**当前可交付的包：GitHub Actions「Build unsigned device IPA」第 5 轮，run 46669453726，源码 `6192cf8`（分支顶端），macos-15，成功。** 产物为构建工件 `Folia-device-IPA`（13,905,068 字节），解压后是 `Folia-unsigned.ipa`（14,294,351 字节），`Payload/App.app` 齐全，`App.app/SOURCE.txt` 记录源码提交 `6192cf80…` 与上游 `a82d000d…`。仓库内另存了一份副本 `dist/Folia-unsigned-6192cf8.ipa`；上一轮 run 46668164938（源码 `40f676f`）内容与它一致，副本在 `dist/Folia-unsigned-40f676f.ipa`。`dist/Folia-unsigned.ipa` 是更早的本地包（不含移动端修复，见「移动端「本地」页签为什么点不动」），不要拿它侧载。仓库是公开仓库，macOS 运行器可用，不存在计费阻塞。分支顶端每次推送都会再出一版，应用代码只随源码提交变化，文档提交不影响包内容，取最新一轮即可。
 
 ## 下一位开发者从这里开始
 
-1. **拿齐工作区变更。** 基于 `40f676f`（应用代码等同 `e2cfbec`，另两份提交只改文档与构建证据），确认根目录有 `codemagic.yaml`、`scripts/build-device-ipa.sh`，并确认 `scripts/build-web.mjs` 从环境读取 `VITE_FOLIA_FIXTURE`。`device-ipa.yml` 由对分支 `codex/device-ipa-handoff` 的推送或 `workflow_dispatch` 触发（PR #1 合并时 GitHub 删过这个分支，重新推送即可再触发）。
+1. **拿齐工作区变更。** 基于分支 `codex/device-ipa-handoff` 顶端（当前 `6192cf8`；应用代码自 `e2cfbec` 起未变，其后的提交只改文档与构建证据），确认根目录有 `codemagic.yaml`、`scripts/build-device-ipa.sh`，并确认 `scripts/build-web.mjs` 从环境读取 `VITE_FOLIA_FIXTURE`。`device-ipa.yml` 由对分支 `codex/device-ipa-handoff` 的推送或 `workflow_dispatch` 触发（PR #1 合并时 GitHub 删过这个分支，重新推送即可再触发）。
 2. **只在需要新包时再构建一次。** 有 Mac 时，从仓库根目录执行 `bash scripts/build-device-ipa.sh`（Node 24、npm、Git、含 iPhoneOS SDK 的 Xcode，以及可访问 GitHub 和 npm 的网络）；只有 Windows 时推送分支或直接手动运行 `device-ipa` 工作流。脚本自行检出固定版本的 Folia，构建 Web 资源，关闭调试台，同步 Capacitor，再以 Release、generic iOS device、关闭签名编译。若失败，保存第一个失败命令及原始错误，只修阻塞出包的问题。
 3. **交付文件后结束本轮。** 成功产物为 `dist/Folia-unsigned.ipa`，内含 `Payload/App.app`，并由 `actions/upload-artifact` 以名字 `Folia-device-IPA` 上传。把实际文件或构建工件、对应源码提交、构建平台和 Xcode 版本交给负责人。负责人用现有侧载工具重签和安装，再自行手测。无需安排模拟器矩阵、截图或模型操控界面。
 
@@ -94,4 +94,4 @@
 
 - run 46668164938（源码 `40f676f`，`macos-15`，3 分 18 秒成功）的工件 `Folia-device-IPA` 解包后，`Payload/App.app/public/index.html` 含 `viewport-fit=cover`；`assets/localLibraryAvailability-C053BUzI.js` 含 `FoliaLocal` 与 `pickAudio`（与 Windows 重建产物同哈希，说明补丁确实注入）；`assets/bootstrap-BiUT4JKX.js` 含 `ios-music`、「返回曲库」、「完整界面」与 `getPlatform`；全包无 `m2-sync` 与 `folia-ios-harness`，即真机模式确实关掉了调试台内置曲。
 - `Payload/App.app/App` 二进制含 `FoliaLocalPlugin`、`pickAudio`、`UIDocumentPicker`、`FoliaAudioPlugin`、`capacitorDidLoad`、`FoliaLibrary` 符号；`Info.plist` 含 `UIBackgroundModes`，无 `UIFileSharingEnabled`/`LSSupportsOpeningDocumentsInPlace`。
-- 本地副本：`dist/Folia-unsigned-40f676f.ipa`（14,294,354 字节）。工件 zip 需登录 GitHub 下载：https://github.com/LingShiQwQ/Folia-iOS/actions/runs/46668164938
+- 本地副本：`dist/Folia-unsigned-6192cf8.ipa`（分支顶端，14,294,351 字节）与 `dist/Folia-unsigned-40f676f.ipa`（14,294,354 字节），两者应用内容一致。工件 zip 需登录 GitHub 下载：https://github.com/LingShiQwQ/Folia-iOS/actions/runs/46669453726 （第 5 轮）· https://github.com/LingShiQwQ/Folia-iOS/actions/runs/46668164938 （第 4 轮）
