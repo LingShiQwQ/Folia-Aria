@@ -89,6 +89,7 @@ jobs:
 
       - name: 构建 Debug 模拟器包
         run: |
+          set -eo pipefail
           xcodebuild build \
             -project ios/App/App.xcodeproj \
             -scheme App \
@@ -98,6 +99,11 @@ jobs:
             -derivedDataPath ios/App/build \
             CODE_SIGNING_ALLOWED=NO \
             2>&1 | tee "$EVIDENCE_DIR/build-${{ matrix.label }}.log" | tail -40
+          if ! grep -q "BUILD SUCCEEDED" "$EVIDENCE_DIR/build-${{ matrix.label }}.log"; then
+            echo '编译错误（前 30 条）:'
+            grep -n 'error:' "$EVIDENCE_DIR/build-${{ matrix.label }}.log" | head -30 || true
+            exit 1
+          fi
 
       - name: 冒烟启动并截图
         run: |

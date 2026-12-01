@@ -86,12 +86,12 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
     /// 列出曲库目录，供页面比对索引，清理沙盒里没人记录的残留文件。
     @objc func listLibrary(_ call: CAPPluginCall) {
         let dir = FoliaLibraryStore.directory()
-        guard let entries = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeAttributeKey, .contentModificationDateKey]) else {
+        guard let entries = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey]) else {
             call.resolve(["files": []])
             return
         }
         let files = entries.compactMap { url -> [String: Any]? in
-            let values = try? url.resourceValues(forKeys: [.fileSizeAttributeKey, .contentModificationDateKey])
+            let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
             let name = url.lastPathComponent
             guard !name.hasPrefix(".") else { return nil }
             var record: [String: Any] = ["ref": name]
@@ -111,7 +111,7 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         let lyricURL = FoliaLibraryStore.bundleWebFile(named: lyricName)
-        let track = FoliaLibraryStore.import(from: audioURL, lyric: lyricURL, fallbackTitle: audioName.deletingPathExtension())
+        let track = FoliaLibraryStore.import(from: audioURL, lyric: lyricURL, fallbackTitle: (audioName as NSString).deletingPathExtension)
         switch track {
         case .ok(let record):
             call.resolve(["cancelled": false, "picked": 1, "copied": 1, "tracks": [record], "failures": []])
@@ -154,7 +154,7 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
         for audioURL in audios {
             let stem = audioURL.deletingPathExtension().lastPathComponent
             let lyric = lyrics[stem.lowercased()]
-            switch FoliaLibraryStore.import(from: audioURL, lyric: lyric, fallbackTitle: stem) {
+            switch FoliaLibraryStore.importFile(from: audioURL, lyric: lyric, fallbackTitle: stem) {
             case .ok(let record):
                 tracks.append(record)
             case .failed(let message):
@@ -225,7 +225,7 @@ enum FoliaLibraryStore {
         return candidates.first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
-    static func `import`(from audioURL: URL, lyric: URL?, fallbackTitle: String) -> FoliaImportResult {
+    static func importFile(from audioURL: URL, lyric: URL?, fallbackTitle: String) -> FoliaImportResult {
         let id = UUID().uuidString
         let ext = audioURL.pathExtension.lowercased()
         let dest = directory().appendingPathComponent("\(id).\(ext)")
@@ -264,7 +264,7 @@ enum FoliaLibraryStore {
     }
 
     static func durationMilliseconds(of url: URL) -> Int {
-        let asset = AVURLAsset(URL: url)
+        let asset = AVURLAsset(url: url)
         let seconds = CMTimeGetSeconds(asset.duration)
         guard seconds.isFinite, seconds > 0 else { return 0 }
         return Int(seconds * 1000)
