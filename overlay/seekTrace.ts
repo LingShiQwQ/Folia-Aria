@@ -13,7 +13,7 @@
 // 页面上可能同时存在多个 deck（舞台混合、切歌尾音），故给每个元素打标签并在提交时记录全部音轨，
 // 用来判断「请求是不是送给了当前发声音轨」。
 
-export type SeekPhase = 'release' | 'commit' | 'seeking' | 'seeked' | 'waiting' | 'stalled' | 'playing' | 'progress' | 'timeout';
+export type SeekPhase = 'release' | 'commit' | 'seeking' | 'seeked' | 'waiting' | 'stalled' | 'playing' | 'progress' | 'superseded' | 'timeout';
 
 export interface SeekEntry {
     phase: SeekPhase;
@@ -137,37 +137,44 @@ function finish(trace: SeekTrace, phase: SeekPhase, note?: string): void {
         window.clearTimeout(finishTimer);
         finishTimer = null;
     }
-    if (phase === 'timeout') trace.entries.push({ phase: 'timeout', t: performance.now(), pos: null, note });
-    emit(summary(trace));
+    if (phase === 'timeout' || phase === 'superseded') trace.entries.push({ phase, t: performance.now(), pos: null, note });
+    emit(summary(trace) + (phase === 'superseded' ? ' 被下一次跳转取代' : phase === 'timeout' ? ' 计时超时' : ''));
 }
 
 /** 松手（真机上「松开进度条」的那一刻）。 */
-export function markSeekRelease(source: string, target: number): void {
-    lastRelease = { t: performance.now(), target, source };
+export function markSeekRelease(source: string, target: number, t = performance.now()): void {
+    if (!installed) return;
+    const release = { t, target, source };
+    lastRelease = release;
+    // The local deck write is synchronous. Do not attribute a later lyric/remote seek to this touch.
+    queueMicrotask(() => { if (lastRelease === release) lastRelease = null; });
 }
 
 /** 提交跳转：JS 真正把 currentTime 写下去的那一行之前调用。 */
-export function markSeekCommit(source: string, target: number): void {
+export function markSeekCommit(source: string, target: number, audio: HTMLAudioElement): void {
     const now = performance.now();
-    const audio = activeAudio();
-    const trace: SeekTrace = active && now - active.commitAt < 600 ? active : {
+    const release = source !== 'remote' && lastRelease?.target === target ? lastRelease : null;
+    lastRelease = null;
+    if (active && !active.finished) finish(active, 'superseded');
+    const trace: SeekTrace = {
         id: ++traceSeq,
         source,
         target,
-        start: lastRelease && now - lastRelease.t < 1500 && Math.abs(lastRelease.target - target) < 0.6 ? lastRelease.t : now,
+        start: release?.t ?? now,
         commitAt: now,
-        audioTag: audio ? tagOf(audio) : 'none',
-        srcKind: audio ? audioKind(audio) : 'none',
-        readyAtCommit: audio?.readyState ?? -1,
-        pausedAtCommit: audio?.paused ?? true,
-        duration: audio?.duration ?? 0,
-        bufferedNear: audio ? bufferedNear(audio, target) : false,
+        audioTag: tagOf(audio),
+        srcKind: audioKind(audio),
+        readyAtCommit: audio.readyState,
+        pausedAtCommit: audio.paused,
+        duration: audio.duration,
+        bufferedNear: bufferedNear(audio, target),
         audioInventory: inventory(),
         entries: [],
         finished: false,
     };
     active = trace;
-    trace.entries.push({ phase: 'commit', t: now, pos: audio?.currentTime ?? null, note: source });
+    if (release) trace.entries.push({ phase: 'release', t: release.t, pos: target, note: release.source });
+    trace.entries.push({ phase: 'commit', t: now, pos: audio.currentTime, note: source });
     const { log } = holder();
     log.push(trace);
     if (log.length > 12) log.shift();
@@ -177,28 +184,19 @@ export function markSeekCommit(source: string, target: number): void {
     finishTimer = window.setTimeout(() => finish(trace, 'timeout', '10 秒内没等到恢复播放'), 10000);
 }
 
-function activeAudio(): HTMLAudioElement | null {
-    const list = Array.from(document.querySelectorAll('audio'));
-    return (list.find((el) => el.currentSrc || el.src) ?? list[0]) ?? null;
-}
-
-function observe(phase: SeekPhase, target: HTMLAudioElement): void {
+function observe(phase: SeekPhase, audio: HTMLAudioElement): void {
     const trace = active;
-    if (!trace) return;
-    const audio = target as HTMLAudioElement;
+    if (!trace || trace.finished || trace.audioTag !== tagOf(audio)) return;
+    if (phase === 'seeked' && (audio.seeking || Math.abs(audio.currentTime - trace.target) > 0.75)) return;
     if (phase === 'progress') {
-        // 只有真正走到目标点的 timeupdate 才算「首次推进」。
-        if (trace.finished || Math.abs(audio.currentTime - trace.target) > 0.75) return;
-    }
-    if (trace.audioTag !== tagOf(audio)) {
-        // 不是当初提交跳转的那条音轨在动，说明请求与发声源不是同一个元素。
-        trace.entries.push({ phase, t: performance.now(), pos: audio.currentTime, note: `其它音轨 ${tagOf(audio)}` });
-        return;
+        const located = trace.entries.find(entry => entry.phase === 'seeked');
+        if (located?.pos == null || audio.seeking || audio.paused || audio.readyState < 2 ||
+            (audio.currentTime - located.pos) * Math.sign(audio.playbackRate) <= 0.001) return;
     }
     trace.entries.push({ phase, t: performance.now(), pos: audio.currentTime });
     const commit = Math.round(trace.commitAt - trace.start);
     emit(`#${trace.id} ${phase} +${Math.round(performance.now() - trace.start)}ms（提交后 ${Math.round(performance.now() - trace.commitAt)}ms）pos=${audio.currentTime.toFixed(2)} src=${audioKind(audio)} ready=${audio.readyState} paused=${audio.paused} 松手基准=${commit}ms`);
-    if (phase === 'progress') finish(trace, 'progress');
+    if (phase === 'progress' || (phase === 'seeked' && audio.paused && trace.source === 'remote')) finish(trace, phase);
 }
 
 /** 人类可读的最近读数，负责人真机上可在调试台里读。 */
@@ -223,18 +221,8 @@ export function installSeekTrace(): boolean {
     ];
     // 媒体事件不冒泡，捕获阶段才能在一个监听器里收全。
     for (const [name, handler] of handlers) document.addEventListener(name, handler, true);
-    const timeupdateFilter = (event: Event) => {
-        const audio = event.target as HTMLAudioElement;
-        if (!active || active.finished) return;
-        if (Math.abs(audio.currentTime - active.target) > 0.75) {
-            // 还没走到目标点：不当作「首次推进」。
-            active.entries.pop();
-        }
-    };
-    // progress 只认到位的 timeupdate，上面那条过滤放在 observe 之后执行。
-    document.addEventListener('timeupdate', timeupdateFilter, true);
     const win = window as unknown as {
-        __foliaSeekCommit?: (source: string, target: number) => void;
+        __foliaSeekCommit?: (source: string, target: number, audio: HTMLAudioElement) => void;
         __foliaSeekRelease?: (source: string, target: number) => void;
         __foliaSeekDump?: () => string[];
     };

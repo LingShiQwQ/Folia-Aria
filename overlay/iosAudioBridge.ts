@@ -225,7 +225,7 @@ async function handleCommand(event: FoliaRemoteCommand): Promise<void> {
                 break;
             case 'seek':
                 if (!audio || event.position === undefined) throw new Error('没有音轨或没给位置');
-                markSeekCommit('remote', event.position);
+                markSeekCommit('remote', event.position, audio);
                 audio.currentTime = event.position;
                 break;
             case 'skipForward':

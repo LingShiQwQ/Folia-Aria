@@ -35,11 +35,11 @@ final class DirectoryScanTests: XCTestCase {
         return (root, library)
     }
 
-    func test稳定id只取决于根目录名与相对路径() {
-        let a = FoliaDirectoryScanner.stableId(rootName: "MusicRoot", relativePath: "专辑 A/带歌词.mp3")
-        let b = FoliaDirectoryScanner.stableId(rootName: "MusicRoot", relativePath: "专辑 A/带歌词.mp3")
-        let c = FoliaDirectoryScanner.stableId(rootName: "MusicRoot", relativePath: "专辑 B/带歌词.mp3")
-        let d = FoliaDirectoryScanner.stableId(rootName: "别的根", relativePath: "专辑 A/带歌词.mp3")
+    func test稳定id只取决于来源与相对路径() {
+        let a = FoliaDirectoryScanner.stableId(sourceID: "MusicRoot", relativePath: "专辑 A/带歌词.mp3")
+        let b = FoliaDirectoryScanner.stableId(sourceID: "MusicRoot", relativePath: "专辑 A/带歌词.mp3")
+        let c = FoliaDirectoryScanner.stableId(sourceID: "MusicRoot", relativePath: "专辑 B/带歌词.mp3")
+        let d = FoliaDirectoryScanner.stableId(sourceID: "别的根", relativePath: "专辑 A/带歌词.mp3")
         XCTAssertEqual(a, b)
         XCTAssertNotEqual(a, c)
         XCTAssertNotEqual(a, d)
@@ -66,13 +66,14 @@ final class DirectoryScanTests: XCTestCase {
         XCTAssertEqual(withLyric?["rootName"] as? String, "MusicRoot")
         XCTAssertNotNil(withLyric?["sourceModifiedAt"])
 
-        // 拷贝落盘，文件名用稳定 id。
-        let ref = withLyric?["ref"] as? String ?? ""
-        XCTAssertTrue(FileManager.default.fileExists(atPath: library.appendingPathComponent(ref).path))
-        XCTAssertTrue(ref.hasPrefix("dir-"))
+        let ref = try XCTUnwrap(withLyric?["ref"] as? String)
+        XCTAssertEqual(try FoliaDirectoryScanner.readShared(ref: ref, libraryDir: library), Data("audio-a".utf8))
+        let lyric = try XCTUnwrap(withLyric?["lyricRef"] as? String)
+        XCTAssertEqual(try FoliaDirectoryScanner.readShared(ref: lyric, libraryDir: library), Data("[00:00.00]第一行".utf8))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: library.path), [".sources.json"])
     }
 
-    func test重复扫描保持同一身份并覆盖副本() throws {
+    func test重复扫描保持同一身份并读取原文件() throws {
         let (root, library) = try makeTree()
         defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
 
@@ -89,6 +90,33 @@ final class DirectoryScanTests: XCTestCase {
         let third = FoliaDirectoryScanner.scan(root: root, libraryDir: library)
         let updated = third.tracks.first { ($0["fileName"] as? String ?? "") == "带歌词.mp3" }
         XCTAssertEqual(updated?["sourceSize"] as? Int, Data("audio-a-changed-longer".utf8).count)
+    }
+
+    func testSameNameRootsRemainIndependent() throws {
+        let (first, library) = try makeTree()
+        let (second, _) = try makeTree()
+        defer {
+            try? FileManager.default.removeItem(at: first.deletingLastPathComponent())
+            try? FileManager.default.removeItem(at: second.deletingLastPathComponent())
+        }
+        let a = FoliaDirectoryScanner.scan(root: first, libraryDir: library)
+        let b = FoliaDirectoryScanner.scan(root: second, libraryDir: library)
+        XCTAssertEqual(a.tracks.count, 3)
+        XCTAssertEqual(b.tracks.count, 3)
+        XCTAssertTrue(Set(a.tracks.compactMap { $0["ref"] as? String })
+            .isDisjoint(with: b.tracks.compactMap { $0["ref"] as? String }))
+    }
+
+    func testMissingOriginalAndTraversalFail() throws {
+        let (root, library) = try makeTree()
+        defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
+        let record = try XCTUnwrap(FoliaDirectoryScanner.scan(root: root, libraryDir: library).tracks.first)
+        let ref = try XCTUnwrap(record["ref"] as? String)
+        let prefix = ref.split(separator: "/").prefix(2).joined(separator: "/")
+        XCTAssertThrowsError(try FoliaDirectoryScanner.readShared(ref: prefix + "/../escape.mp3", libraryDir: library))
+        let relative = try XCTUnwrap(record["relativePath"] as? String)
+        try FileManager.default.removeItem(at: root.appendingPathComponent(relative))
+        XCTAssertThrowsError(try FoliaDirectoryScanner.readShared(ref: ref, libraryDir: library))
     }
 
     func test符号链接目录不被重复计入() throws {

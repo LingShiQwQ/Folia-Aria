@@ -1,9 +1,9 @@
-// 整目录导入的扫描与拷贝。
+// 整目录导入的原位索引。
 //
 // 这个文件只依赖 Foundation / AVFoundation / UniformTypeIdentifiers，不引入 Capacitor，
 // 所以同一个文件可以既编进 App 目标又编进 AppTests 目标，在模拟器里直接单测。
 //
-// 曲目身份用「根目录名 + 相对路径」的哈希：重复扫描同一棵树时，同一首歌拿到同一个 id，
+// 曲目身份用「来源标识 + 相对路径」的哈希：重复扫描同一棵树时，同一首歌拿到同一个 id，
 // 曲库记录原地更新，队列里的引用不会失效；歌词只在同一个目录里按文件名配对，
 // 不再跨专辑用同名文件撞车。
 
@@ -21,17 +21,73 @@ struct FoliaScanResult {
 }
 
 enum FoliaDirectoryScanner {
-    /// 单次导入的音频上限：真机上一次选整库可能上万首，全部拷进沙盒既慢又吃空间。
+    /// 单次导入的音频上限：真机上一次选整库可能上万首，逐首读取属性会拖慢导入。
     static let maxAudioFiles = 2000
 
-    /// 稳定 id：FNV-1a 64 位哈希，输入是「根目录名/相对路径」。
-    static func stableId(rootName: String, relativePath: String) -> String {
+    /// 稳定 id：FNV-1a 64 位哈希，输入是「来源标识/相对路径」。
+    static func stableId(sourceID: String, relativePath: String) -> String {
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-        for byte in "\(rootName)/\(relativePath)".utf8 {
+        for byte in "\(sourceID)/\(relativePath)".utf8 {
             hash ^= UInt64(byte)
             hash = hash &* 0x1000_0000_01b3
         }
         return String(format: "dir-%016llx", hash)
+    }
+
+    // 书签可在容器路径改变后重新解析；显示名不能用来识别文件提供方。
+    private static func sourceID(for root: URL, library: URL) throws -> String {
+        let index = library.appendingPathComponent(".sources.json")
+        let fm = FileManager.default
+        var sources = fm.fileExists(atPath: index.path)
+            ? try JSONDecoder().decode([String: Data].self, from: Data(contentsOf: index))
+            : [:]
+        for (id, bookmark) in sources {
+            var stale = false
+            guard let url = try? URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil,
+                                     bookmarkDataIsStale: &stale),
+                  url.resolvingSymlinksInPath().standardizedFileURL.path == root.resolvingSymlinksInPath().standardizedFileURL.path else { continue }
+            if stale {
+                sources[id] = try root.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+                try JSONEncoder().encode(sources).write(to: index, options: .atomic)
+            }
+            return id
+        }
+        let id = UUID().uuidString
+        sources[id] = try root.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+        try JSONEncoder().encode(sources).write(to: index, options: .atomic)
+        return id
+    }
+
+    static func sourceRoot(id: String, libraryDir: URL) throws -> URL {
+        let index = libraryDir.appendingPathComponent(".sources.json")
+        let bookmarks = try JSONDecoder().decode([String: Data].self, from: Data(contentsOf: index))
+        guard let bookmark = bookmarks[id] else { throw CocoaError(.fileReadNoSuchFile) }
+        var stale = false
+        return try URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale)
+    }
+
+    static func readShared(ref: String, libraryDir: URL) throws -> Data {
+        let parts = ref.components(separatedBy: "/")
+        guard parts.count >= 3, parts[0] == "shared", UUID(uuidString: parts[1]) != nil,
+              parts.dropFirst(2).allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") }),
+              let name = parts.last, name.lowercased().hasSuffix(".lrc") ||
+                isAudioExtension((name as NSString).pathExtension) else { throw CocoaError(.fileReadInvalidFileName) }
+        let root = try sourceRoot(id: parts[1], libraryDir: libraryDir)
+        let scoped = root.startAccessingSecurityScopedResource()
+        defer { if scoped { root.stopAccessingSecurityScopedResource() } }
+        let file = parts.dropFirst(2).reduce(root) { $0.appendingPathComponent($1) }
+        let prefix = root.resolvingSymlinksInPath().standardizedFileURL.path + "/"
+        guard file.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(prefix) else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        var coordinationError: NSError?
+        var read: Result<Data, Error>?
+        NSFileCoordinator().coordinate(readingItemAt: file, options: [], error: &coordinationError) { url in
+            read = Result { try Data(contentsOf: url) }
+        }
+        if let error = coordinationError { throw error }
+        guard let read = read else { throw CocoaError(.fileReadUnknown) }
+        return try read.get()
     }
 
     /// 扩展名是不是音频。
@@ -40,13 +96,33 @@ enum FoliaDirectoryScanner {
         return type.conforms(to: .audio)
     }
 
-    /// 递归扫描 root，把音频与同目录同名歌词拷进 libraryDir。
+    /// 递归扫描 root，只在 libraryDir 登记来源书签。
     /// 隐藏项、符号链接、非音频文件都跳过；每个失败都带上相对路径与原因。
     static func scan(root: URL, libraryDir: URL) -> FoliaScanResult {
         var result = FoliaScanResult()
         let fm = FileManager.default
-        try? fm.createDirectory(at: libraryDir, withIntermediateDirectories: true)
+        let sourceID: String
+        do {
+            try fm.createDirectory(at: libraryDir, withIntermediateDirectories: true)
+            sourceID = try Self.sourceID(for: root, library: libraryDir)
+        } catch {
+            result.failures.append(["file": root.lastPathComponent, "error": "无法登记曲库来源：\(error.localizedDescription)"])
+            return result
+        }
 
+        var coordinationError: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: root, options: [], error: &coordinationError) { directory in
+            result = scanContents(root: directory, sourceID: sourceID)
+        }
+        if let error = coordinationError {
+            result.failures.append(["file": root.lastPathComponent, "error": error.localizedDescription])
+        }
+        return result
+    }
+
+    private static func scanContents(root: URL, sourceID: String) -> FoliaScanResult {
+        var result = FoliaScanResult()
+        let fm = FileManager.default
         let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
         var audio: [(url: URL, relativePath: String, ext: String, stem: String)] = []
         var lyrics: [String: [(url: URL, relativePath: String)]] = [:]
@@ -97,24 +173,16 @@ enum FoliaDirectoryScanner {
         }
 
         for item in audio {
-            let id = stableId(rootName: root.lastPathComponent, relativePath: item.relativePath)
-            let dest = libraryDir.appendingPathComponent("\(id).\(item.ext)")
-            do {
-                if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
-                try fm.copyItem(at: item.url, to: dest)
-            } catch {
-                result.failures.append(["file": item.relativePath, "error": "拷贝失败：\(error.localizedDescription)"])
-                continue
-            }
-
+            let id = stableId(sourceID: sourceID, relativePath: item.relativePath)
+            let prefix = "shared/\(sourceID)/"
             var record: [String: Any] = [
                 "id": id,
                 "fileName": item.url.lastPathComponent,
-                "ref": dest.lastPathComponent,
+                "ref": prefix + item.relativePath,
                 "rootName": root.lastPathComponent,
                 "relativePath": item.relativePath,
             ]
-            record["fileSize"] = sizeOf(dest)
+            record["fileSize"] = sizeOf(item.url)
             record["sourceSize"] = sizeOf(item.url)
             if let modified = modifiedDate(of: item.url) {
                 record["sourceModifiedAt"] = modified.timeIntervalSince1970 * 1000
@@ -122,20 +190,14 @@ enum FoliaDirectoryScanner {
             record["mimeType"] = UTType(filenameExtension: item.ext)?.preferredMIMEType ?? "application/octet-stream"
             record["title"] = item.stem
             record["addedAt"] = Date().timeIntervalSince1970 * 1000
-            record["duration"] = durationMilliseconds(of: dest)
+            let download = try? item.url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey])
+            record["duration"] = download?.ubiquitousItemDownloadingStatus == .notDownloaded ? 0 : durationMilliseconds(of: item.url)
 
             // 歌词只认同一个目录里的同名 .lrc。
             let key = lyricKey(directory: item.url.deletingLastPathComponent().path, stem: item.stem)
             if let match = lyrics[key]?.first {
-                let lyricDest = libraryDir.appendingPathComponent("\(id).lrc")
-                do {
-                    if fm.fileExists(atPath: lyricDest.path) { try fm.removeItem(at: lyricDest) }
-                    try fm.copyItem(at: match.url, to: lyricDest)
-                    record["lyricRef"] = lyricDest.lastPathComponent
-                    record["lyricSize"] = sizeOf(lyricDest)
-                } catch {
-                    result.failures.append(["file": match.relativePath, "error": "歌词拷贝失败：\(error.localizedDescription)"])
-                }
+                record["lyricRef"] = prefix + match.relativePath
+                record["lyricSize"] = sizeOf(match.url)
             }
             result.tracks.append(record)
         }

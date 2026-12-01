@@ -40,7 +40,7 @@ const get = async (path) => {
 const started = Date.now();
 let run = null;
 while (!run) {
-  const list = await get('/repos/LingShiQwQ/Folia-iOS/actions/runs?per_page=10');
+  const list = await get('/repos/LingShiQwQ/Folia-Aria/actions/runs?per_page=10');
   run = list.workflow_runs.find((r) => r.head_sha.startsWith(sha)) ?? null;
   if (!run) {
     if (Date.now() - started > limit) throw new Error(`等不到 sha ${sha} 的运行`);
@@ -57,11 +57,11 @@ while (run.status !== 'completed') {
   }
   console.log(`[watch] ${run.status} (${Math.round((Date.now() - started) / 1000)}s)`);
   await new Promise((r) => setTimeout(r, interval));
-  run = await get(`/repos/LingShiQwQ/Folia-iOS/actions/runs/${run.id}`);
+  run = await get(`/repos/LingShiQwQ/Folia-Aria/actions/runs/${run.id}`);
 }
 console.log(`[watch] 结束 conclusion=${run.conclusion} 用时 ${Math.round(run.run_updated_at && (new Date(run.run_updated_at) - new Date(run.created_at)) / 1000)}s`);
 
-const jobs = (await get(`/repos/LingShiQwQ/Folia-iOS/actions/runs/${run.id}/jobs?per_page=20`)).jobs;
+const jobs = (await get(`/repos/LingShiQwQ/Folia-Aria/actions/runs/${run.id}/jobs?per_page=20`)).jobs;
 for (const job of jobs) {
   console.log(`\n=== job ${job.name}: ${job.conclusion ?? job.status} ===`);
   for (const step of job.steps) {
@@ -73,7 +73,7 @@ const outDir = `docs/handoff/ci-run${run.run_number}`;
 mkdirSync(outDir, { recursive: true });
 // jobs 响应里没有 logs_url，`GET /actions/runs/<id>/jobs/<id>/logs` 也是 404；
 // 真正能拿到日志与截图的是 workflow 的 artifact。
-const artifacts = (await get(`/repos/LingShiQwQ/Folia-iOS/actions/runs/${run.id}/artifacts`)).artifacts ?? [];
+const artifacts = (await get(`/repos/LingShiQwQ/Folia-Aria/actions/runs/${run.id}/artifacts`)).artifacts ?? [];
 if (artifacts.length === 0) console.log('[watch] 这次运行没有 artifact');
 for (const art of artifacts) {
   const zipPath = `${outDir}/${art.name}.zip`;

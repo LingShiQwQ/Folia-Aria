@@ -4,12 +4,7 @@ import Foundation
 import UIKit
 import UniformTypeIdentifiers
 
-/// 把 Apple 系统文件选择器选中的音频和同名歌词复制进应用沙盒，返回给 Web 曲库。
-///
-/// 设计约束（与交接文档一致）：
-/// - 只记稳定 ref（沙盒内相对路径），不记一次性 URL，重启后仍能播放。
-/// - 音频字节由 `readFile` 以 base64 交给页面，页面拼成 Blob URL 喂 `<audio>`；
-///   自定义 URL scheme 上的 `fetch` 在模拟器里实测不可用，Blob 路径已验证能播能拖动。
+/// 目录曲目由书签和相对路径原位访问；旧版沙盒文件继续按原引用读取。
 @objc(FoliaLocalPlugin)
 public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "FoliaLocalPlugin"
@@ -18,11 +13,13 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "pickAudio", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "pickFolder", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readFile", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "writeMatch", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "listLibrary", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "importFixture", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "removeTrack", returnType: CAPPluginReturnPromise)
     ]
 
+    private static let scanQueue = DispatchQueue(label: "FoliaLocal.directoryScan", qos: .userInitiated)
     static let libraryDirName = "FoliaLibrary"
 
     /// UIDocumentPickerViewController 的代理只在该次选取期间存活，由插件持有。
@@ -69,9 +66,20 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     /// 整目录导入：选一个音乐根目录，递归扫描子目录里的音频，在各自目录内配对同名歌词。
-    /// 曲目 id 由「根目录名 + 相对路径」决定，重复扫描同一棵树会原地更新已有记录。
+    /// 曲目 id 由「来源标识 + 相对路径」决定，重复扫描同一棵树会原地更新已有记录。
     @objc func pickFolder(_ call: CAPPluginCall) {
-        DispatchQueue.main.async { self.presentFolderPicker(call) }
+        if let sourceID = call.getString("sourceID") {
+            Self.scanQueue.async {
+                do {
+                    let root = try FoliaDirectoryScanner.sourceRoot(id: sourceID, libraryDir: FoliaLibraryStore.sourceIndex)
+                    self.scanFolder(root, call: call)
+                } catch {
+                    call.reject("请重新选择音乐文件夹：\(error.localizedDescription)")
+                }
+            }
+        } else {
+            DispatchQueue.main.async { self.presentFolderPicker(call) }
+        }
     }
 
     private func presentFolderPicker(_ call: CAPPluginCall) {
@@ -83,46 +91,50 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("请关闭当前弹窗后再导入文件夹")
             return
         }
-        // asCopy: false —— 要的是目录本身，逐个文件由扫描器复制，目录结构保留在相对路径里。
+        // 默认打开“文件”里的 Folia-Aria/Music，也允许选择其他文件提供方。
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        picker.directoryURL = FoliaLibraryStore.music
         picker.allowsMultipleSelection = false
         let delegate = FoliaPickerDelegate { [weak self] urls, cancelled in
             guard let self = self else { return }
             self.activePickerDelegate = nil
-            let empty: [String: Any] = ["cancelled": true, "root": "", "scanned": 0, "copied": 0,
+            let empty: [String: Any] = ["cancelled": true, "root": "", "scanned": 0, "indexed": 0,
                                         "directories": 0, "truncated": false, "tracks": [], "failures": []]
             guard !cancelled, let root = urls.first else {
                 call.resolve(empty)
                 return
             }
-            let scoped = root.startAccessingSecurityScopedResource()
-            // 扫描 + 拷贝 + 时长探测都放在后台队列：整库可能上千首，主线程会卡住界面。
-            DispatchQueue.global(qos: .userInitiated).async {
-                let result = FoliaDirectoryScanner.scan(root: root, libraryDir: FoliaLibraryStore.directory())
-                if scoped { root.stopAccessingSecurityScopedResource() }
-                DispatchQueue.main.async {
-                    call.resolve([
-                        "cancelled": false,
-                        "root": root.lastPathComponent,
-                        "scanned": result.audioCount,
-                        "copied": result.tracks.count,
-                        "directories": result.directories,
-                        "truncated": result.truncated,
-                        "tracks": result.tracks,
-                        "failures": result.failures
-                    ])
-                }
-            }
+            Self.scanQueue.async { self.scanFolder(root, call: call) }
         }
         activePickerDelegate = delegate
         picker.delegate = delegate
         presenter.present(picker, animated: true)
     }
 
+    private func scanFolder(_ root: URL, call: CAPPluginCall) {
+        let scoped = root.startAccessingSecurityScopedResource()
+        defer { if scoped { root.stopAccessingSecurityScopedResource() } }
+        let result = FoliaDirectoryScanner.scan(root: root, libraryDir: FoliaLibraryStore.sourceIndex)
+        call.resolve(["cancelled": false, "root": root.lastPathComponent, "scanned": result.audioCount,
+                      "indexed": result.tracks.count, "directories": result.directories,
+                      "truncated": result.truncated, "tracks": result.tracks, "failures": result.failures])
+    }
+
     /// 读取沙盒里的曲目资源，base64 返回。ref 只允许曲库目录内的文件名。
     @objc func readFile(_ call: CAPPluginCall) {
         guard let ref = call.getString("ref") else {
             call.reject("缺少 ref")
+            return
+        }
+        if ref.hasPrefix("shared/") {
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let data = try FoliaDirectoryScanner.readShared(ref: ref, libraryDir: FoliaLibraryStore.sourceIndex)
+                    call.resolve(["ref": ref, "data": data.base64EncodedString(), "size": data.count])
+                } catch {
+                    call.reject("无法访问原文件，请检查文件或重新选择目录：\(error.localizedDescription)")
+                }
+            }
             return
         }
         guard let url = libraryURL(for: ref) else {
@@ -138,6 +150,61 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
             call.resolve(["ref": ref, "data": data.base64EncodedString(), "size": data.count])
         } catch {
             call.reject("读取 \(ref) 失败: \(error.localizedDescription)")
+        }
+    }
+
+    /// 匹配输出始终写到应用公开的 Documents/Matches；外部音乐来源只需要读权限。
+    @objc func writeMatch(_ call: CAPPluginCall) {
+        guard let id = call.getString("id"), !id.isEmpty, id.count <= 80,
+              id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }),
+              let filename = call.getString("fileName") else {
+            call.reject("匹配文件缺少有效的曲目标识")
+            return
+        }
+        let title = ((filename as NSString).lastPathComponent as NSString).deletingPathExtension
+        let stem = String(decoding: title.utf8.prefix(100), as: UTF8.self).replacingOccurrences(of: ":", with: "-")
+        let name = "track-" + stem + "-" + id
+        Self.scanQueue.async {
+            do {
+                let base = FoliaLibraryStore.documents.resolvingSymlinksInPath().standardizedFileURL
+                let folder = base.appendingPathComponent("Matches").appendingPathComponent(name)
+                guard folder.resolvingSymlinksInPath().standardizedFileURL.path ==
+                        folder.path
+                    else { throw CocoaError(.fileWriteNoPermission) }
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let fm = FileManager.default
+                let formats = ["jpg", "png", "webp", "gif", "avif"]
+                func removeOutput(_ filename: String) throws {
+                    let output = folder.appendingPathComponent(filename)
+                    if fm.fileExists(atPath: output.path) { try fm.removeItem(at: output) }
+                }
+                if let metadata = call.getString("metadata") {
+                    let file = folder.appendingPathComponent("metadata.json")
+                    func coverURL(_ data: Data?) -> String? {
+                        guard let data = data, let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                        else { return nil }
+                        return (json["onlineMetadata"] as? [String: Any])?["coverUrl"] as? String
+                    }
+                    let data = Data(metadata.utf8)
+                    if coverURL(try? Data(contentsOf: file)) != coverURL(data) {
+                        for ext in formats { try removeOutput("cover." + ext) }
+                    }
+                    try data.write(to: file, options: .atomic)
+                    if let lyrics = call.getString("lyrics") {
+                        try Data(lyrics.utf8).write(to: folder.appendingPathComponent("lyrics.lrc"), options: .atomic)
+                    } else {
+                        try removeOutput("lyrics.lrc")
+                    }
+                }
+                if let base64 = call.getString("cover"), let ext = call.getString("ext"),
+                   formats.contains(ext), let image = Data(base64Encoded: base64) {
+                    try image.write(to: folder.appendingPathComponent("cover." + ext), options: .atomic)
+                    for old in formats where old != ext { try removeOutput("cover." + old) }
+                }
+                call.resolve()
+            } catch {
+                call.reject("写入匹配文件失败：\(error.localizedDescription)")
+            }
         }
     }
 
@@ -179,6 +246,10 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func removeTrack(_ call: CAPPluginCall) {
+        if call.getString("ref")?.hasPrefix("shared/") == true {
+            call.resolve(["removed": true])
+            return
+        }
         guard let ref = call.getString("ref"), let url = libraryURL(for: ref) else {
             call.reject("缺少或非法的 ref")
             return
@@ -225,7 +296,7 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
     private func libraryURL(for ref: String) -> URL? {
         let name = (ref as NSString).lastPathComponent
         // 只允许曲库目录内的普通文件名，避免越权读写。
-        guard !name.isEmpty, name != ".", !name.contains("/"), !name.contains("..") else { return nil }
+        guard name == ref, !name.hasPrefix("."), !name.isEmpty, name != ".", !name.contains("/"), !name.contains("..") else { return nil }
         return FoliaLibraryStore.directory().appendingPathComponent(name)
     }
 }
@@ -259,6 +330,11 @@ enum FoliaImportResult {
 }
 
 enum FoliaLibraryStore {
+    static let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    static let music = documents.appendingPathComponent("Music", isDirectory: true)
+    static let sourceIndex = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("FoliaSources", isDirectory: true)
+
     /// 曲库目录固定在 Documents/FoliaLibrary，重启后路径不变。
     static func directory() -> URL {
         let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first

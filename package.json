@@ -1,10 +1,10 @@
 {
-  "name": "folia-ios",
+  "name": "folia-aria",
   "version": "0.0.1",
   "private": true,
   "license": "AGPL-3.0-only",
   "type": "module",
-  "description": "Folia 的 iOS/iPadOS Capacitor 容器：包内 Web 舞台 + 原生壳",
+  "description": "Folia-Aria：Folia 的 iOS/iPadOS Capacitor 容器：包内 Web 舞台 + 原生壳",
   "scripts": {
     "web:build": "node scripts/build-web.mjs",
     "web:serve": "node scripts/serve-web.mjs",

@@ -7,7 +7,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 //   node_modules/@capacitor/ios/Sources/Capacitor/WebViewAssetHandler.swift:71-85 处理 Range 请求
 const config: CapacitorConfig = {
     appId: 'top.izuna.folia.ios',
-    appName: 'Folia',
+    appName: 'Folia-Aria',
     webDir: 'app/web',
     backgroundColor: '#09090b',
     ios: {

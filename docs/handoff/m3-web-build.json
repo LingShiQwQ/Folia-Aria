@@ -1,10 +1,11 @@
 {
-  "builtAt": "2026-12-01T19:42:35.623Z",
+  "builtAt": "2026-12-01T22:38:57.058Z",
   "upstreamSha": "a82d000d077e4731427bff895db5dc6b3c3c8c7b",
   "upstreamDirty": [
     "M index.html",
     " M src/App.tsx",
     " M src/components/FloatingPlayerControls.tsx",
+    " M src/components/ProgressBar.tsx",
     " M src/index.tsx",
     " M src/library/suites/grid/artist/ArtistGridInfoCutInPanel.t",
     " M src/library/suites/grid/artist/ArtistGridView.tsx",
@@ -12,6 +13,7 @@
     " M src/library/suites/grid/directory/GridMap.tsx",
     " M src/library/suites/grid/home/DesktopGrid3DSurface.tsx",
     " M src/services/localLibraryAvailability.ts",
+    " M src/services/localLibraryCatalogService.ts",
     " M src/services/localMusicService.ts",
     " M src/types.ts",
     "?? public/debug/",
@@ -21,6 +23,7 @@
     "?? src/iosSonnet.css",
     "?? src/services/iosAudioBridge.ts",
     "?? src/services/iosLocalMusic.ts",
+    "?? src/services/rangeSeek.ts",
     "?? src/services/seekTrace.ts"
   ],
   "env": {
@@ -29,8 +32,8 @@
     "VITE_FOLIA_IOS_LAYOUT": "sonnet"
   },
   "sonnetRef": "7bc025c19827cf8f8683cb6ec27b56c8b5639a47",
-  "webFiles": 1905,
-  "webBytes": 30096348,
+  "webFiles": 1907,
+  "webBytes": 30102569,
   "entry": "index.html",
   "fixture": [
     "debug/m2-sync.wav",

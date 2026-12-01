@@ -111,7 +111,7 @@ function buildSong(durationSec: number): SongResult {
     return {
         id: 'folia-ios-fixture-1',
         name: FIXTURE_NAME,
-        artists: [{ id: 'folia-ios-fixture-artist', name: 'Folia iOS 调试' }],
+        artists: [{ id: 'folia-ios-fixture-artist', name: 'Folia-Aria 调试' }],
         album: { id: 'folia-ios-fixture-album', name: '第三步验收' },
         durationMs: Math.round(durationSec * 1000),
     };

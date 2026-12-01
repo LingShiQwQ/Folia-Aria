@@ -16,7 +16,9 @@ case "$ios_layout" in
     ;;
 esac
 sonnet_sha='7bc025c19827cf8f8683cb6ec27b56c8b5639a47'
-ipa_name="${FOLIA_IPA_NAME:-Folia-unsigned.ipa}"
+default_ipa=Folia-Aria-unsigned.ipa
+if [[ "$ios_layout" == sonnet ]]; then default_ipa=Folia-Aria-sonnet-preview.ipa; fi
+ipa_name="${FOLIA_IPA_NAME:-$default_ipa}"
 ipa_build="${FOLIA_IPA_BUILD:-}"
 
 work="$(mktemp -d)"
@@ -51,7 +53,7 @@ echo "包内构建号: $bundled_build"
 mkdir "$work/Payload"
 ditto "$app" "$work/Payload/App.app"
 cp "$repo/LICENSE" "$work/Payload/App.app/LICENSE"
-printf 'Folia iOS source: https://github.com/LingShiQwQ/Folia-iOS/tree/%s\nUpstream Folia: https://github.com/chthollyphile/folia-major/tree/%s\nLayout: %s\nSonnet reference: https://github.com/Folia-CE/folia-sonnet/tree/%s\nBuild version: %s\n' \
+printf 'Folia-Aria source: https://github.com/LingShiQwQ/Folia-Aria/tree/%s\nUpstream Folia: https://github.com/chthollyphile/folia-major/tree/%s\nLayout: %s\nSonnet reference: https://github.com/Folia-CE/folia-sonnet/tree/%s\nBuild version: %s\n' \
   "$(git rev-parse HEAD)" "$(git -C "$FOLIA_WEB_REF" rev-parse HEAD)" "$ios_layout" "$sonnet_sha" "$bundled_build" > "$work/Payload/App.app/SOURCE.txt"
 (cd "$work" && /usr/bin/zip -qry package.ipa Payload)
 unzip -tq "$work/package.ipa"

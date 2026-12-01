@@ -107,7 +107,7 @@ const fixtureLrc = fs.readFileSync(path.join(REPO, 'test', 'fixtures', 'm2', 'm2
 const fixtureWavB64 = fs.readFileSync(path.join(REPO, 'test', 'fixtures', 'm2', 'm2-sync.wav')).toString('base64');
 fs.writeFileSync(
     path.join(REF, 'src', 'debug', 'fixtureData.ts'),
-    '// 由 Folia-iOS/scripts/build-web.mjs 生成，勿手改。\n'
+    '// 由 Folia-Aria/scripts/build-web.mjs 生成，勿手改。\n'
     + `export const LRC_TEXT = ${JSON.stringify(fixtureLrc)};\n`
     + `export const WAV_BASE64 = ${JSON.stringify(fixtureWavB64)};\n`,
     'utf8',
@@ -120,6 +120,7 @@ console.log(`  src/debug/fixtureData.ts ✓（wav base64 ${fixtureWavB64.length}
 step('2b/6 写入 iOS 原生分支补丁');
 fs.copyFileSync(path.join(REPO, 'overlay', 'iosLocalMusic.ts'), path.join(REF, 'src', 'services', 'iosLocalMusic.ts'));
 fs.copyFileSync(path.join(REPO, 'overlay', 'iosAudioBridge.ts'), path.join(REF, 'src', 'services', 'iosAudioBridge.ts'));
+fs.copyFileSync(path.join(REPO, 'overlay', 'rangeSeek.ts'), path.join(REF, 'src', 'services', 'rangeSeek.ts'));
 fs.copyFileSync(path.join(REPO, 'overlay', 'seekTrace.ts'), path.join(REF, 'src', 'services', 'seekTrace.ts'));
 const IOS_MARKER = 'folia-ios-native';
 
@@ -163,7 +164,7 @@ const TYPES_EDITS = [
             '  // folia-ios-native:begin iOS 沙盒引用（不是 URL：URL 不跨启动稳定）',
             '  nativeAudioRef?: string; // Documents/FoliaLibrary 里的音频文件名',
             '  nativeLyricRef?: string; // 同一目录里的歌词文件名',
-            '  nativeRootName?: string; // 整目录导入时的根目录名（曲目身份的一半）',
+            '  nativeRootName?: string; // 整目录导入时的根目录显示名',
             '  nativeRelativePath?: string; // 相对根目录的路径（曲目身份的另一半，队列引用靠它稳定）',
             '  // folia-ios-native:end',
         ],
@@ -186,6 +187,13 @@ const SERVICE_EDITS = [
         position: 'before',
         addition: [
             '// folia-ios-native:begin iOS 导入与取回（整目录扫描 / 多选文件 + 沙盒副本 + Blob URL 喂 <audio>）',
+            'async function rescanIosFolder(folder: string): Promise<LocalSong[]> {',
+            '    const songs = await readLocalSongs();',
+            '    const ids = new Set(songs.filter(song => song.folderName === folder && song.nativeAudioRef?.startsWith("shared/")).map(song => song.nativeAudioRef!.split("/")[1]));',
+            '    const updated: LocalSong[] = [];',
+            '    for (const id of ids) updated.push(...await importIosNativeLibrary("picker", undefined, id));',
+            '    return updated;',
+            '}',
             '/** 目录重扫时把技术字段并回已有记录，保留用户手工改过的标题与歌词选择。 */',
             'function mergeIosNativeSong(prior: LocalSong, fresh: LocalSong): LocalSong {',
             '    const merged: LocalSong = { ...prior };',
@@ -210,9 +218,9 @@ const SERVICE_EDITS = [
             ' * 把原生侧选中的曲目写成 LocalSong 并存库。',
             ' * 容器里有 pickFolder 时走整目录扫描（递归 + 同目录配对歌词 + 稳定 id），否则退回多选文件选择器。',
             ' */',
-            'export async function importIosNativeLibrary(source: \'picker\' | \'fixture\' = \'picker\', report?: (message: string) => void): Promise<LocalSong[]> {',
+            'export async function importIosNativeLibrary(source: \'picker\' | \'fixture\' = \'picker\', report?: (message: string) => void, sourceID?: string): Promise<LocalSong[]> {',
             '    const folderMode = source !== \'fixture\' && hasNativeFolderPicker();',
-            '    const result = source === \'fixture\' ? await importNativeFixture() : folderMode ? await pickNativeFolder() : await pickNativeAudio();',
+            '    const result = source === \'fixture\' ? await importNativeFixture() : folderMode ? await pickNativeFolder(sourceID) : await pickNativeAudio();',
             '    if (result.cancelled) {',
             '        noteNativeStep(`${source}:用户在文件选择器里取消了`);',
             '        return [];',
@@ -280,7 +288,7 @@ const SERVICE_EDITS = [
         addition: [
             '    // folia-ios-native:begin iOS 没有 File System Access API，直接走系统文件选择器',
             '    if (isIosNativeRuntime()) {',
-            '        return runLocalFolderMutation(() => importIosNativeLibrary(\'picker\'));',
+            '        return runLocalFolderMutation(() => expectedRootName ? rescanIosFolder(expectedRootName) : importIosNativeLibrary(\'picker\'));',
             '    }',
             '    // folia-ios-native:end',
         ],
@@ -342,8 +350,8 @@ const SERVICE_EDITS = [
         anchor: 'export async function resyncFolder(folderName: string, options: LocalFolderRescanOptions = {}): Promise<LocalSong[] | null> {',
         position: 'after',
         addition: [
-            '    // folia-ios-native:begin iOS 的沙盒副本不是某个目录的镜像，重扫没有意义',
-            '    if (isIosNativeRuntime()) return null;',
+            '    // folia-ios-native:begin 用保存的书签重新扫描共享目录',
+            '    if (isIosNativeRuntime()) return runLocalFolderMutation(() => rescanIosFolder(folderName));',
             '    // folia-ios-native:end',
         ],
     },
@@ -387,22 +395,37 @@ const SERVICE_EDITS = [
 applyIosEdits('src/types.ts', TYPES_EDITS);
 applyIosEdits('src/services/localMusicService.ts', SERVICE_EDITS);
 
-// src/App.tsx 的跳转埋点：seekMainAudio 是界面上所有跳转（播放胶囊、进度条、歌词行、草稿台）的汇聚点，
-// 在这里记下「提交跳转」的时刻。走 window 上的函数而不是 import，避免动上游组件的模块图；
-// 浏览器里该函数不存在，调用是空操作。
-const APP_EDITS = [
-    {
-        anchor: '    const seekMainAudio = useCallback((time: number) => {',
-        position: 'after',
-        addition: [
-            '    // folia-ios-native:begin 跳转计时（提交跳转）',
-            '    (window as unknown as { __foliaSeekCommit?: (source: string, time: number) => void }).__foliaSeekCommit?.("player", time);',
-            '    // folia-ios-native:end',
-        ],
-    },
+// Record the actual recipient immediately before each HTML media seek.
+const deckWrites = [
+    ['            audioRef.current.currentTime = time;', 'time', 'audioRef.current'],
+    ['        tailElement.currentTime = seekTarget;', 'seekTarget', 'tailElement'],
 ];
+applyIosEdits('src/App.tsx', deckWrites.map(([anchor, target, deck]) => ({
+    anchor,
+    position: 'before',
+    addition: [
+        '        // folia-ios-native:begin media seek',
+        `        (window as unknown as { __foliaSeekCommit?: (source: string, target: number, deck: HTMLAudioElement) => void }).__foliaSeekCommit?.("player", ${target}, ${deck});`,
+        '        // folia-ios-native:end',
+    ],
+})));
 
-applyIosEdits('src/App.tsx', APP_EDITS);
+const progressBar = 'src/components/ProgressBar.tsx';
+const progressSource = fs.readFileSync(path.join(REF, progressBar), 'utf8');
+fs.writeFileSync(path.join(REF, progressBar),
+    "import { createRangeSeekGesture } from '../services/rangeSeek';\n" +
+    "import { markSeekRelease } from '../services/seekTrace';\n" + progressSource);
+replaceMobileAnchor(progressBar, '    const isDraggingRef = useRef(false);', `    const isDraggingRef = useRef(false);
+    const gesture = useRef(createRangeSeekGesture()).current;
+    const commitRange = (value: number, releasedAt?: number) => {
+        markSeekRelease('player-range', value, releasedAt);
+        onSeek(value);
+    };`);
+replaceMobileAnchor(progressBar, '            onSeek(val);', '            gesture.input(val, commitRange);');
+replaceMobileAnchor(progressBar, '        isDraggingRef.current = true;', '        gesture.start(e.currentTarget.valueAsNumber);\n        isDraggingRef.current = true;');
+replaceMobileAnchor(progressBar, '        onSeek(value);\n        onSeekEnd?.();', '        gesture.release(value, commitRange);\n        onSeekEnd?.();');
+replaceMobileAnchor(progressBar, '    const handleSeekCancel = () => {', '    const handleSeekCancel = () => {\n        gesture.reset();');
+replaceMobileAnchor(progressBar, '                    onPointerDown={handleSeekStart}', '                    onKeyDown={() => gesture.reset()}\n                    onPointerDown={handleSeekStart}');
 
 for (const name of ['IosMusic.tsx', 'iosMusic.css']) {
     fs.copyFileSync(path.join(REPO, 'overlay', name), path.join(REF, 'src', name));
@@ -416,6 +439,13 @@ function replaceMobileAnchor(file, before, after) {
     if (source.split(before).length !== 2) throw new Error(`移动界面锚点不唯一: ${file}: ${before}`);
     fs.writeFileSync(target, source.replace(before, () => after));
 }
+const catalog = 'src/services/localLibraryCatalogService.ts';
+replaceMobileAnchor(catalog, "import type { LocalSong } from '../types';",
+    "import type { LocalSong } from '../types';\nimport { exportIosMatch } from './iosLocalMusic';");
+replaceMobileAnchor(catalog, '      return updatedSong;\n    },\n  );',
+    '      return updatedSong;\n    },\n  ).then(song => { exportIosMatch(song); return song; });');
+replaceMobileAnchor(catalog, '    return restored;\n  },\n);',
+    '    return restored;\n  },\n).then(song => { exportIosMatch(song); return song; });');
 replaceMobileAnchor('src/services/localLibraryAvailability.ts', '  if (window.electron)',
     '  if ((window as Window & { Capacitor?: { Plugins?: { FoliaLocal?: { pickAudio?: unknown } } } }).Capacitor?.Plugins?.FoliaLocal?.pickAudio) return { supported: true, reason: null };\n  if (window.electron)');
 replaceMobileAnchor('src/App.tsx', 'export default function App() {', `import IosMusic from './IosMusic';
@@ -440,6 +470,9 @@ replaceMobileAnchor('src/App.tsx', '            <WallToolsDockHost host={wallToo
             {mobileDevice && <button className="ios-return" onClick={() => { setFullInterface(false); navigateToHome(); }}>返回曲库</button>}
             <WallToolsDockHost host={wallToolsHost}>`);
 replaceMobileAnchor('src/App.tsx', '        </AppShell>', '            </>}\n        </AppShell>');
+for (const label of ['<title>Folia</title>', 'name="apple-mobile-web-app-title" content="Folia"', 'aria-label="Loading Folia"']) {
+    replaceMobileAnchor('index.html', label, label.replace('Folia', 'Folia-Aria'));
+}
 replaceMobileAnchor('index.html', 'width=device-width, initial-scale=1.0', 'width=device-width, initial-scale=1.0, viewport-fit=cover');
 
 // 样式锚点：Sonnet 那份 androidPhoneFit.css 靠 data-* 定位控件，锁定上游里大多没有这些属性，
@@ -510,7 +543,7 @@ step('3/6 类型检查');
         code = error.status ?? 1;
     }
     const lines = out.split('\n').filter(Boolean);
-    const mine = lines.filter((l) => /IosMusic\.tsx|src\/App\.tsx|localLibraryAvailability|foliaIosHarness|iosLocalMusic|iosAudioBridge|seekTrace|folia-ios-native|folia-ios-audio|localMusicService|types\.ts|index\.tsx/.test(l));
+    const mine = lines.filter((l) => /IosMusic\.tsx|src\/App\.tsx|localLibraryAvailability|foliaIosHarness|iosLocalMusic|iosAudioBridge|seekTrace|rangeSeek|ProgressBar\.tsx|folia-ios-native|folia-ios-audio|localMusicService|types\.ts|index\.tsx/.test(l));
     console.log(`  tsc 退出码 ${code}，共 ${lines.length} 行输出；本次改动相关 ${mine.length} 行`);
     for (const l of mine.slice(0, 20)) console.log(`    ${l}`);
     if (code !== 0 && mine.length === 0) console.log('    （基线本身有报错，与本次改动无关，前 5 行：）');

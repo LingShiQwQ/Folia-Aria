@@ -1,12 +1,9 @@
 // folia-ios: iOS 本地导入层。构建时由 scripts/build-web.mjs 复制到上游检出的
 // src/services/iosLocalMusic.ts，配合 localMusicService.ts 的原生分支使用。
 //
-// 分工：原生侧（ios/App/App/FoliaLocal.swift）用系统文件选择器把音频和同名歌词
-// 复制进 Documents/FoliaLibrary，只回传沙盒相对引用（ref）；这里把 ref 变成
-// LocalSong 记录存进 IndexedDB，播放时再把 ref 读成字节做成 Blob URL 喂给 <audio>。
-// 为什么不存 URL：Capacitor 的 localhost:// 资源与 Blob URL 都不是跨启动稳定的标识，
-// 只有沙盒路径可以长期保存（对照 Android 移植里「只记 ref：端口每次启动都变」）。
+// 共享目录记录只保存来源标识和相对路径，播放时读取原文件。旧库的平面 ref 仍可读取。
 import type { LocalSong } from '../types';
+import { serializeEnhancedLrc } from '../utils/lyrics/enhancedLrcSerializer';
 
 export interface FoliaNativeTrack {
     id: string;
@@ -40,7 +37,7 @@ export interface FoliaFolderResult {
     cancelled: boolean;
     root: string;
     scanned: number;
-    copied: number;
+    indexed: number;
     directories: number;
     truncated: boolean;
     tracks: FoliaNativeTrack[];
@@ -55,8 +52,9 @@ export interface FoliaLibraryFile {
 
 interface FoliaLocalPlugin {
     pickAudio?: (options?: { expectedRootName?: string }) => Promise<FoliaPickResult>;
-    pickFolder?: () => Promise<FoliaFolderResult>;
+    pickFolder?: (options?: { sourceID?: string }) => Promise<FoliaFolderResult>;
     readFile?: (options: { ref: string }) => Promise<{ ref: string; data: string; size: number }>;
+    writeMatch?: (options: { id: string; fileName: string; metadata?: string; lyrics?: string; cover?: string; ext?: string }) => Promise<void>;
     listLibrary?: () => Promise<{ files: FoliaLibraryFile[] }>;
     importFixture?: (options?: { audioName?: string; lyricName?: string }) => Promise<FoliaPickResult>;
     removeTrack?: (options: { ref: string }) => Promise<{ removed: boolean; ref: string }>;
@@ -110,17 +108,17 @@ export async function pickNativeAudio(expectedRootName?: string): Promise<FoliaP
 }
 
 /** 整目录导入：选一次音乐根目录，递归扫描与逐目录歌词配对都在原生侧完成。 */
-export async function pickNativeFolder(): Promise<FoliaFolderResult> {
+export async function pickNativeFolder(sourceID?: string): Promise<FoliaFolderResult> {
     const plugin = nativePlugin();
     if (!plugin?.pickFolder) requirePlugin('pickFolder');
     noteNativeStep('folder:start');
-    const result = await plugin.pickFolder!();
-    noteNativeStep(`folder:result cancelled=${result.cancelled} root=${result.root} scanned=${result.scanned} copied=${result.copied} directories=${result.directories} truncated=${result.truncated} failures=${result.failures?.length ?? 0}`);
+    const result = await plugin.pickFolder!({ sourceID });
+    noteNativeStep(`folder:result cancelled=${result.cancelled} root=${result.root} scanned=${result.scanned} indexed=${result.indexed} directories=${result.directories} truncated=${result.truncated} failures=${result.failures?.length ?? 0}`);
     return {
         cancelled: result.cancelled === true,
         root: result.root ?? '',
         scanned: result.scanned ?? 0,
-        copied: result.copied ?? 0,
+        indexed: result.tracks?.length ?? 0,
         directories: result.directories ?? 0,
         truncated: result.truncated === true,
         tracks: result.tracks ?? [],
@@ -183,6 +181,7 @@ export async function nativeBytesForRef(ref: string): Promise<ArrayBuffer | null
         return decodeBase64(result.data);
     } catch (error) {
         noteNativeStep(`read:${ref} 失败 ${String(error)}`);
+        if (ref.startsWith('shared/')) throw error;
         return null;
     }
 }
@@ -222,7 +221,7 @@ export function buildNativeSong(track: FoliaNativeTrack, meta: { title?: string;
     return {
         id: track.id,
         fileName: track.fileName,
-        filePath: `iOS/FoliaLibrary/${track.ref}`,
+        filePath: track.relativePath ? `${track.rootName}/${track.relativePath}` : `iOS/FoliaLibrary/${track.ref}`,
         duration: track.duration,
         fileSize: track.fileSize,
         fileLastModified: track.sourceModifiedAt ?? track.addedAt,
@@ -239,4 +238,38 @@ export function buildNativeSong(track: FoliaNativeTrack, meta: { title?: string;
         hasManualLyricSelection: false,
         noAutoMatch: false,
     };
+}
+
+const pendingExports = new Map<string, Promise<void>>();
+
+/** Dexie 提交成功后镜像匹配结果。同一曲目的写入按提交顺序执行。 */
+export function exportIosMatch(song: LocalSong | undefined): void {
+    if (typeof window === 'undefined' || !song?.nativeAudioRef) return;
+    const plugin = nativePlugin();
+    if (!plugin?.writeMatch || (!song.onlineMetadata && !song.matchedLyrics && !song.matchedIsPureMusic)) return;
+    const { id, fileName } = song;
+    const work = (pendingExports.get(id) ?? Promise.resolve()).then(async () => {
+        const metadata = JSON.stringify({ fileName, title: song.title, onlineMetadata: song.onlineMetadata,
+            lyricSource: song.matchedLyricsSource, lyricSongId: song.matchedLyricsSongId,
+            instrumental: song.matchedIsPureMusic }, null, 2);
+        const lyrics = song.matchedLyrics ? serializeEnhancedLrc(song.matchedLyrics) : undefined;
+        await plugin.writeMatch!({ id, fileName, metadata, lyrics });
+        const url = song.onlineMetadata?.coverUrl;
+        if (!url) return;
+        const { fetchCoverBlob } = await import('./coverCache');
+        const image = await fetchCoverBlob(url);
+        const extensions: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png',
+            'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif' };
+        const ext = extensions[image.type.split(';')[0].toLowerCase()];
+        if (!ext || !image.size || image.size > 16 * 1024 * 1024) return;
+        const cover = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result).split(',')[1]);
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(image);
+        });
+        await plugin.writeMatch!({ id, fileName, cover, ext });
+    }).catch(error => noteNativeStep(`导出匹配文件失败 ${fileName}：${String(error)}`));
+    pendingExports.set(id, work);
+    void work.then(() => { if (pendingExports.get(id) === work) pendingExports.delete(id); });
 }

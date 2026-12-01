@@ -1,4 +1,4 @@
-# Folia iOS / iPadOS 开发交接
+# Folia-Aria iOS / iPadOS 开发交接
 
 ## 当前进度与交付目标
 
@@ -11,8 +11,8 @@
 ## 下一位开发者从这里开始
 
 1. **拿齐工作区变更。** 基于分支 `codex/device-ipa-handoff` 顶端（当前 `6192cf8`；应用代码自 `e2cfbec` 起未变，其后的提交只改文档与构建证据），确认根目录有 `codemagic.yaml`、`scripts/build-device-ipa.sh`，并确认 `scripts/build-web.mjs` 从环境读取 `VITE_FOLIA_FIXTURE`。`device-ipa.yml` 由对分支 `codex/device-ipa-handoff` 的推送或 `workflow_dispatch` 触发（PR #1 合并时 GitHub 删过这个分支，重新推送即可再触发）。
-2. **只在需要新包时再构建一次。** 有 Mac 时，从仓库根目录执行 `bash scripts/build-device-ipa.sh`（Node 24、npm、Git、含 iPhoneOS SDK 的 Xcode，以及可访问 GitHub 和 npm 的网络）；只有 Windows 时推送分支或直接手动运行 `device-ipa` 工作流。脚本另读三个环境变量：`FOLIA_IOS_LAYOUT`（`upstream` 默认，`sonnet` 出预览布局）、`FOLIA_IPA_NAME`（默认 `Folia-unsigned.ipa`）、`FOLIA_IPA_BUILD`（覆盖 `CURRENT_PROJECT_VERSION`），并把布局与 Sonnet 参照提交写进 `App.app/SOURCE.txt`。脚本自行检出固定版本的 Folia，构建 Web 资源，关闭调试台，同步 Capacitor，再以 Release、generic iOS device、关闭签名编译。若失败，保存第一个失败命令及原始错误，只修阻塞出包的问题。
-3. **交付文件后结束本轮。** 成功产物为 `dist/Folia-unsigned.ipa`，内含 `Payload/App.app`，并由 `actions/upload-artifact` 以名字 `Folia-device-IPA` 上传。把实际文件或构建工件、对应源码提交、构建平台和 Xcode 版本交给负责人。负责人用现有侧载工具重签和安装，再自行手测。无需安排模拟器矩阵、截图或模型操控界面。
+2. **只在需要新包时再构建一次。** 有 Mac 时，从仓库根目录执行 `bash scripts/build-device-ipa.sh`（Node 24、npm、Git、含 iPhoneOS SDK 的 Xcode，以及可访问 GitHub 和 npm 的网络）；只有 Windows 时推送分支或直接手动运行 `device-ipa` 工作流。脚本另读三个环境变量：`FOLIA_IOS_LAYOUT`（`upstream` 默认，`sonnet` 出预览布局）、`FOLIA_IPA_NAME`（默认 `Folia-Aria-unsigned.ipa`）、`FOLIA_IPA_BUILD`（覆盖 `CURRENT_PROJECT_VERSION`），并把布局与 Sonnet 参照提交写进 `App.app/SOURCE.txt`。脚本自行检出固定版本的 Folia，构建 Web 资源，关闭调试台，同步 Capacitor，再以 Release、generic iOS device、关闭签名编译。若失败，保存第一个失败命令及原始错误，只修阻塞出包的问题。
+3. **交付文件后结束本轮。** 成功产物为 `dist/Folia-Aria-unsigned.ipa`，内含 `Payload/App.app`，并由 `actions/upload-artifact` 以名字 `Folia-Aria-device-IPA` 上传。把实际文件或构建工件、对应源码提交、构建平台和 Xcode 版本交给负责人。负责人用现有侧载工具重签和安装，再自行手测。无需安排模拟器矩阵、截图或模型操控界面。
 
 ## 首版仍有的不确定项
 
