@@ -1,7 +1,7 @@
 // 轮询 GitHub Actions 运行直到结束，打印每个 job 的步骤状态与测试结论行。
 // 用法: node scripts/ci-watch.mjs <sha 前缀> [--interval 30] [--limit 1400]
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, readdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 
 const sha = process.argv[2] ?? '';
 const num = (flag) => {
@@ -71,20 +71,36 @@ for (const job of jobs) {
 
 const outDir = `docs/handoff/ci-run${run.run_number}`;
 mkdirSync(outDir, { recursive: true });
-for (const job of jobs) {
-  const res = await fetch(job.logs_url, { headers });
+// jobs 响应里没有 logs_url，`GET /actions/runs/<id>/jobs/<id>/logs` 也是 404；
+// 真正能拿到日志与截图的是 workflow 的 artifact。
+const artifacts = (await get(`/repos/LingShiQwQ/Folia-iOS/actions/runs/${run.id}/artifacts`)).artifacts ?? [];
+if (artifacts.length === 0) console.log('[watch] 这次运行没有 artifact');
+for (const art of artifacts) {
+  const zipPath = `${outDir}/${art.name}.zip`;
+  const res = await fetch(art.archive_download_url, { headers });
   if (!res.ok) {
-    console.log(`[logs] ${job.name} -> HTTP ${res.status}`);
+    console.log(`[artifact] ${art.name} -> HTTP ${res.status}`);
     continue;
   }
-  const log = await res.text();
-  const label = job.label ?? job.name;
-  writeFileSync(`${outDir}/${label}.log`, log);
-  const hits = log
-    .split('\n')
-    .filter((line) => /Test Case|Executed 1 test|error:|FOLIA-EVIDENCE|最终结论|导入验收|passed \(|failed \(/.test(line))
-    .slice(0, 40);
-  console.log(`\n--- ${label} (${log.length} 字节, ${hits.length} 行关键输出) ---`);
-  for (const line of hits) console.log(line.slice(0, 500));
+  writeFileSync(zipPath, Buffer.from(await res.arrayBuffer()));
+  const dest = `${outDir}/${art.name}`;
+  mkdirSync(dest, { recursive: true });
+  const unzip = spawnSync('powershell.exe', ['-NoProfile', '-Command', `Expand-Archive -Path '${zipPath}' -DestinationPath '${dest}' -Force`], { stdio: 'inherit' });
+  if (unzip.status !== 0) {
+    console.log(`[artifact] ${art.name} 解压失败（exit ${unzip.status}），zip 留在 ${zipPath}`);
+    continue;
+  }
+  rmSync(zipPath);
+  console.log(`[artifact] ${art.name} → ${dest}`);
+  for (const file of readdirSync(dest)) {
+    if (!/^test-.*\.log$/.test(file)) continue;
+    const log = readFileSync(`${dest}/${file}`, 'utf8');
+    const hits = log
+      .split('\n')
+      .filter((line) => /Test Case|Executed \d+ test|error:|FOLIA-EVIDENCE|最终结论|导入验收|passed \(|failed \(/.test(line))
+      .slice(0, 40);
+    console.log(`\n--- ${file} (${log.length} 字节, ${hits.length} 行关键输出) ---`);
+    for (const line of hits) console.log(line.slice(0, 500));
+  }
 }
-console.log(`\n[watch] 日志写入 ${outDir}`);
+console.log(`\n[watch] 证据写入 ${outDir}`);

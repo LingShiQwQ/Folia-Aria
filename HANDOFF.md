@@ -2,7 +2,7 @@
 
 ## 当前进度
 
-Capacitor iOS 工程已建立，包内 Web 舞台和内置音频已在 iPhone、iPad 模拟器运行。当前可直接开发正式本地曲库。项目完成后，由项目负责人统一手动测试控件交互和实际使用体验。开发期间模型负责功能实现、构建和必要的代码级检查。
+Capacitor iOS 工程已建立，包内 Web 舞台和内置音频已在 iPhone、iPad 模拟器运行。本地导入与曲库已在两台模拟器通过自动化验收（见「本地导入与曲库进展」），下一步做系统音频。项目完成后，由项目负责人统一手动测试控件交互和实际使用体验。开发期间模型负责功能实现、构建和必要的代码级检查。
 
 ## 接下来做什么
 
@@ -86,9 +86,16 @@ Capacitor iOS 工程已建立，包内 Web 舞台和内置音频已在 iPhone、
 
 界面实测（Windows 浏览器 lane 看到的真实画面）：播放条切到导入曲的标题，歌词舞台显示「起点」；调试台读数与按钮同屏可见。
 
+iOS 模拟器验收（GitHub Actions `macos-15`，run 20 `46608341252`，提交 `b01f191`，两台各跑两个用例，`Executed 2 tests, with 0 failures`）：
+
+- iPhone 17 Pro（竖屏，UDID `40A21894-B2EA-46E8-86C3-96B6C28B749F`，iOS 26.2）：`testImportedTrackSurvivesRelaunch passed (20.453 seconds)`，读数 `导入 结果: 1 首 m2-sync.wav 时长=24000ms 歌词=有 ref=FA44C2AF-1B81-49FE-A00C-2E2A238C09EC.wav`、`曲库 结果: 1 首 原生=1 沙盒文件=2 歌词=有`、`导入曲播放 结果: 起点 t=0.00 显示=起点 src=blob:capacitor://l`、`重启后读曲库 结果: 1 首 原生=1 沙盒文件=2 歌词=有`、`重启后播放导入曲 结果: 起点 t=0.00 显示=起点 src=blob:capacitor://l`、`导入验收 PASS`；播放器用例 `passed (38.107 seconds)`，`最终结论 PASS`。
+- iPad Pro 13-inch (M5)（横屏，UDID `E90749F9-1A49-4D08-B760-75F104D88418`，iOS 26.2）：`testImportedTrackSurvivesRelaunch passed (21.113 seconds)`，同一组读数（`ref=8F14EE7C-D51A-4E8C-9301-526E7A724E7B.wav`、`导入曲播放 结果: 起点 t=0.10 显示=起点 src=blob:capacitor://l`、`导入验收 PASS`）；播放器用例 `passed (43.336 seconds)`，`生效方向 landscape`，`最终结论 PASS`。
+- 界面实测（模拟器截图，导入用例现场）：`docs/handoff/ci-run20/ios-sim-iphone-portrait/stage-import-portrait.png`（竖屏舞台显示「起」，播放条标题 `m2 / sync` + 暂停按钮，调试台 8 个按钮两行排布、读数可读）、`docs/handoff/ci-run20/ios-sim-ipad-landscape/stage-import-landscape.png`（横屏舞台 + 单行按钮 + `NOW PLAYING` 播放条与进度条，无裁切）、重启后同帧的 `stage-relaunch-portrait.png` / `stage-relaunch-landscape.png`。
+- 沙盒与索引证据：`importFixture` 落的是 UUID 文件名（`FA44C2AF-….wav` / `8F14EE7C-….wav`），曲库记录里的 `ref` 与之一致，`沙盒文件=2` 说明音频与同名 `.lrc` 都进了 `Documents/FoliaLibrary`；重启后 `原生=1 沙盒文件=2` 不变，证明重启后文件与 IndexedDB 记录都还在。
+- 证据目录：`docs/handoff/ci-run20/ios-sim-{iphone-portrait,ipad-landscape}/`（`test-*.log`、`ops-*.json`、`stage-*.png`、`smoke-*.png/json`、`sim-devices-*.json`、`xcode-version-*.txt`、`xcodebuild-list-*.txt`）。原始 `.xcresult` 与 `syslog-*.txt` 体积过大（单个 145 MB / 15 MB），已在 `.gitignore` 排除，只留在 CI artifact 里。
+
 待验证项（交接给下一步或负责人手测）：
 
 - 系统文件选择器的真实选取与取消：CI 驱动不了 `UIDocumentPickerViewController`，模拟器测试走 `importFixture` 直接落沙盒；真机/模拟器手动导入一轮仍是必需验收项。
-- 关闭并重新打开应用后的续播：`ios/App/AppTests/PlaybackLyricTests.swift` 新增 `testImportedTrackSurvivesRelaunch`（导入 → 读曲库 → 播放 → `app.terminate()` → `app.launch()` → 再读曲库 → 再播放，附 `stage-import-<方向>.png`、`stage-relaunch-<方向>.png`），结论以下一次 macOS 运行读数为准。
-- 队列、当前曲目、播放位置的持久化与恢复：上游已有 `persistLastPlaybackCache` 与 `src/components/app/playback/restore/useSessionRestoreController.ts`，重启后会走 `restorePlaybackSourceForSong` → `getAudioFromLocalSong`，也就是原生 Blob 分支；这条恢复路径在 iOS 上的实测结果还没有。
-- 播放器四项（顺播、暂停保持、向后段拖动、向开头拖动）在模拟器上仍绿：最近的两次两台通过是 run 16（`e62c30b`）与 run 17（`c7a4435`，日志未入库）；仓库里保留的证据是 run 13（`495126b`）同一套件的 `docs/handoff/ci-run13/ios-sim-iphone-portrait/stage-portrait.png`、`docs/handoff/ci-run13/ios-sim-ipad-landscape/stage-landscape.png` 与两份 `ops-*.json`。
+- 队列、当前曲目、播放位置的持久化与恢复：上游已有 `persistLastPlaybackCache` 与 `src/components/app/playback/restore/useSessionRestoreController.ts`，重启后会走 `restorePlaybackSourceForSong` → `getAudioFromLocalSong`，也就是原生 Blob 分支；这条恢复路径在 iOS 上的实测结果还没有（当前重启用例只断言曲库与可播放资源）。
+- 真机：锁屏续播、音频中断恢复、iPhone/iPad 分屏下的长歌词布局都需要真机复验；模拟器只能证明链路与布局骨架。

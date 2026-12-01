@@ -11,5 +11,6 @@ public class FoliaBridgeViewController: CAPBridgeViewController {
     override open func capacitorDidLoad() {
         super.capacitorDidLoad()
         bridge?.registerPluginInstance(FoliaLocalPlugin())
+        bridge?.registerPluginInstance(FoliaAudioPlugin())
     }
 }
