@@ -156,7 +156,13 @@ final class PlaybackLyricTests: XCTestCase {
     }
 
     func testFourPlaybackOperationsSyncLyrics() throws {
-        let orientation = ProcessInfo.processInfo.environment["FOLIA_ORIENT"] ?? "portrait"
+        // xcodebuild 步骤的环境变量不会透传进模拟器里的测试进程（实测两台都读到空），
+        // 所以方向按设备 idiom 判定：iPhone 竖屏、iPad 横屏；FOLIA_ORIENT 仅在能读到时覆盖。
+        let fromEnv = ProcessInfo.processInfo.environment["FOLIA_ORIENT"] ?? ""
+        let orientation = !fromEnv.isEmpty
+            ? fromEnv
+            : (UIDevice.current.userInterfaceIdiom == .pad ? "landscape" : "portrait")
+        log("生效方向 \\(orientation)（FOLIA_ORIENT=\\(fromEnv.isEmpty ? "空" : fromEnv)）")
         XCUIDevice.shared.orientation = orientation == "landscape" ? .landscapeLeft : .portrait
 
         // 调试台出现即说明包内 Web 资产已加载、启动弹窗已被跳过。

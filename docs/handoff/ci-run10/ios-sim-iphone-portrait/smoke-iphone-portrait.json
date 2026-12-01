@@ -1,0 +1,11 @@
+{
+  "label": "iphone-portrait",
+  "udid": "40A21894-B2EA-46E8-86C3-96B6C28B749F",
+  "bundleId": "top.izuna.folia.ios",
+  "appPath": "/Users/runner/work/Folia-iOS/Folia-iOS/ios/App/build/Build/Products/Debug-iphonesimulator/App.app",
+  "launchedAt": "2026-12-01T04:37:59.033Z",
+  "settleMs": 12000,
+  "screenshot": "/Users/runner/work/Folia-iOS/Folia-iOS/docs/handoff/ios-sim/smoke-iphone-portrait.png",
+  "deviceStatus": "Booted",
+  "processAlive": true
+}

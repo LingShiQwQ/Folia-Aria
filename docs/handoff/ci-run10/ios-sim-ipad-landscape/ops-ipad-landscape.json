@@ -1,0 +1,37 @@
+{
+  "records" : [
+    {
+      "detail" : "检查点 结果: 2秒=起点 10秒=中段 18秒=终段",
+      "line" : "终段 \/ 终段",
+      "state" : "t=17.69|paused=0|line=终段|pick=终段|store=PLAYING|idx=4",
+      "op" : "顺播2\/10\/18秒"
+    },
+    {
+      "detail" : "拖到10秒 结果: 中段 t=10.06",
+      "state" : "t=10.35|paused=0|line=中段|pick=中段|store=PLAYING|idx=2",
+      "line" : "中段 \/ 中段",
+      "op" : "拖到10秒"
+    },
+    {
+      "detail" : "暂停5秒 结果: 保持 中段区间 t=10.67 歌词=中段 未变化",
+      "op" : "暂停5秒保持",
+      "state" : "t=10.67|paused=1|line=中段|pick=中段|store=PAUSED|idx=2",
+      "line" : "中段 \/ 中段"
+    },
+    {
+      "line" : "终段 \/ 终段",
+      "detail" : "拖到18秒 结果: 终段 t=18.11",
+      "op" : "恢复后拖到18秒",
+      "state" : "t=18.42|paused=0|line=终段|pick=终段|store=PLAYING|idx=4"
+    },
+    {
+      "detail" : "拖回2秒 结果: 起点 t=2.00",
+      "line" : "起点 \/ 起点",
+      "op" : "拖回2秒",
+      "state" : "t=2.41|paused=0|line=起点|pick=起点|store=PLAYING|idx=0"
+    }
+  ],
+  "final" : "PASS",
+  "device" : "iPad Pro 13-inch (M5)",
+  "orientation" : "portrait"
+}
