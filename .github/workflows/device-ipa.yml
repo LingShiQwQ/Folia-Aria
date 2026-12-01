@@ -1,0 +1,22 @@
+name: Build unsigned device IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/device-ipa-handoff]
+permissions:
+  contents: read
+jobs:
+  device:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: bash scripts/build-device-ipa.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Folia-device-IPA
+          path: dist/Folia-unsigned.ipa
+          if-no-files-found: error

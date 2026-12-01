@@ -1,0 +1,12 @@
+workflows:
+  device-ipa:
+    name: Folia unsigned device IPA
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+      node: 24
+    scripts:
+      - name: Build Folia for iPhone and iPad
+        script: bash scripts/build-device-ipa.sh
+    artifacts:
+      - dist/Folia-unsigned.ipa

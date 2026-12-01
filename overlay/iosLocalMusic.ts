@@ -158,26 +158,13 @@ export async function nativeFileForRef(ref: string, fileName: string, mimeType: 
     return new File([buffer], fileName, { type: mimeType || 'application/octet-stream' });
 }
 
-// Blob URL 按 ref 缓存：同一首重播、暂停、来回拖动都不必再跨桥读一遍字节。
-const audioUrls = new Map<string, string>();
-
 export async function nativeAudioUrlForRef(ref: string, mimeType: string): Promise<string | null> {
-    const cached = audioUrls.get(ref);
-    if (cached) return cached;
     const buffer = await nativeBytesForRef(ref);
     if (!buffer) return null;
     const url = URL.createObjectURL(new Blob([buffer], { type: mimeType || 'application/octet-stream' }));
-    audioUrls.set(ref, url);
+    // The upstream audio deck owns and revokes each playback URL on track change.
     noteNativeStep(`blob:${ref} ${buffer.byteLength} 字节`);
     return url;
-}
-
-export function dropNativeAudioUrl(ref: string): void {
-    const url = audioUrls.get(ref);
-    if (url) {
-        URL.revokeObjectURL(url);
-        audioUrls.delete(ref);
-    }
 }
 
 /**

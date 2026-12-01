@@ -1,21 +1,27 @@
 # Folia iOS / iPadOS 开发交接
 
-## 当前进度
+## 当前进度与交付目标
 
-Capacitor iOS 工程已建立，包内 Web 舞台和内置音频已在 iPhone、iPad 模拟器运行。本地导入与曲库已在两台模拟器通过自动化验收（见「本地导入与曲库进展」），下一步做系统音频。项目完成后，由项目负责人统一手动测试控件交互和实际使用体验。开发期间模型负责功能实现、构建和必要的代码级检查。
+目标是给负责人一份能自行重签、同时侧载到 iPhone 和 iPad 的本地音乐播放器 IPA。Capacitor 容器、本地文件选择器、曲库索引和系统音频桥均已有实现。最近的应用提交为 `77b667d`；第 25 轮 GitHub Actions 受计费限制未启动，该提交的真机 Release 构建仍待完成。
 
-## 接下来做什么
+## 下一位开发者从这里开始
 
-1. **本地导入与曲库。** 下一项从资料库的「导入」入口接入 Apple 系统文件选择器，处理选取和取消。将音频及配套歌词复制到应用沙盒，用稳定的曲目 ID 和相对路径保存索引；让导入曲目沿用上游播放时钟和歌词舞台。随后接入队列、当前曲目和播放位置的持久化与恢复。
-2. **系统音频。** 配置后台音频会话，接入锁屏曲目信息与媒体控制，并处理系统音频中断及恢复。锁屏和前台的播放状态共用同一数据来源。
-3. **首版交付。** 完成 iPhone 竖屏和 iPad 横屏、分屏适配，整理可安装构建、安装方式和已知限制，交给负责人。在线音源扩展留到本地播放首版之后。
+1. **拿齐工作区变更。** 基于上述提交，确认根目录有 `codemagic.yaml`、`scripts/build-device-ipa.sh`，并确认 `scripts/build-web.mjs` 从环境读取 `VITE_FOLIA_FIXTURE`。这些文件随本地分支 `codex/device-ipa-handoff` 一起交接。若走 Codemagic，需要先把这个分支推到其可访问的远端；现有 GitHub 工作流监听对 master 的推送。
+2. **只做一次真机构建。** 有 Mac 时，从仓库根目录执行 `bash scripts/build-device-ipa.sh`（Node 24、npm、Git、含 iPhoneOS SDK 的 Xcode，以及可访问 GitHub 和 npm 的网络）。只有 Windows 时，让已获仓库访问权限的 Codemagic 手动运行 `device-ipa`。脚本自行检出固定版本的 Folia，构建 Web 资源，关闭调试台，同步 Capacitor，再以 Release、generic iOS device、关闭签名编译。若失败，保存第一个失败命令及原始错误，只修阻塞出包的问题。
+3. **交付文件后结束本轮。** 成功产物为 `dist/Folia-unsigned.ipa`，内含 `Payload/App.app`。把实际文件或可下载的构建产物、对应源码提交、构建平台和 Xcode 版本交给负责人。负责人用现有侧载工具重签和安装，再自行手测。无需安排模拟器矩阵、截图或模型操控界面。
+
+## 首版仍有的不确定项
+
+- **曲库与恢复。** 原生导入、沙盒文件和索引已有实现；当前曲目、播放队列、位置在应用重启后的恢复情况尚未确认。若负责人报告丢失，从上游状态持久化与 iOS 原生引用的恢复路径排查。
+- **系统音频。** `ios/App/App/FoliaAudio.swift` 与 `overlay/iosAudioBridge.ts` 已接入音频会话、锁屏指令和中断事件。听感、后台连续性、实际锁屏控制由负责人在设备上判断。
+- **双端布局。** 同一应用 target 已覆盖 iPhone/iPad；负责人使用中出现的横屏或分屏问题按具体机型和窗口尺寸修复。在线音源与商店发布留待另行安排。
 
 ## 开发入口
 
 - 上游 Web 检出为 `D:\Data\Projects\folia-web-reference`，固定提交 `a82d000d077e4731427bff895db5dc6b3c3c8c7b`。Android 参考检出为 `D:\Data\Projects\folia-android-reference`，固定提交 `698e117a8fc6cf7c2f4e926bc130c69b51c1e4a8`。
 - Windows 使用 Node 24。在本仓库根目录依次运行 `npm.cmd ci` 和 `npm.cmd run web:build`，构建脚本从固定上游生成 `app/web` 并同步 iOS 工程。`FOLIA_WEB_REF` 可指定上游检出目录；本地预览使用 `npm.cmd run web:serve`。
 - Capacitor 配置位于 `capacitor.config.ts`，Xcode 工程位于 `ios/App/App.xcodeproj`，共享 scheme 为 `App`。原生构建在 macOS 和 Xcode 上执行。
-- 当前内置曲由调试入口装载，使用 Blob URL 供 Web 音轨播放。正式导入需要从曲库记录解析可播放资源；调试入口可用于参考。
+- 当前内置曲由调试入口装载，使用 Blob URL 供 Web 音轨播放。正式导入使用 FoliaLocal 原生引用读取音频，再生成 Blob URL。
 
 ## 歌词链路（上游 commit a82d000）
 
@@ -76,26 +82,3 @@ Capacitor iOS 工程已建立，包内 Web 舞台和内置音频已在 iPhone、
 - 原生插件 `ios/App/App/FoliaLocal.swift`（JS 侧名字 `FoliaLocal`）：`pickAudio` 用 `UIDocumentPickerViewController(forOpeningContentTypes: [.audio, .lrc], asCopy: true)` + `allowsMultipleSelection`，取消返回 `{cancelled:true,picked:0,copied:0,tracks:[],failures:[]}`；`readFile`（base64）、`listLibrary`、`importFixture`、`removeTrack`。音频连同同名 `.lrc` 复制进 `Documents/FoliaLibrary`，曲目 ID 是 UUID，回包 `{id,fileName,ref,fileSize,mimeType,title,addedAt,duration,lyricRef}`，时长取自 `AVURLAsset`；`ref` 只留 `lastPathComponent`。注册点在 `ios/App/App/FoliaBridgeViewController.swift` 的 `capacitorDidLoad()`（Capacitor 9 不会自动注册 app 内 Swift 插件），工程条目由 `scripts/ios-add-native.mjs` 写入 `ios/App/App.xcodeproj/project.pbxproj`。
 - Web 分支：`overlay/iosLocalMusic.ts` 加上 `scripts/build-web.mjs` 的 `2b/6 写入 iOS 原生分支补丁`，给 `src/types.ts` 的 `LocalSong` 加 `nativeAudioRef`/`nativeLyricRef`，并把 `src/services/localMusicService.ts` 的 `importFolder`、`getAudioFromLocalSong`、`getFileFromLocalSong`、`getLocalSongArrayBuffer`、`deleteLocalSong`、`deleteSongsByIds`、`querySavedHandlePermission`、`probeLocalRootAccess`、`resyncFolder`、`reauthorizeLocalRoot` 接原生分支；入库沿用上游 `putLocalSongs`（IndexedDB），可播放资源由原生字节拼成 Blob URL。
 - 已知取舍：字节走 JSON 桥的 base64，JS 侧内存约 1.3× 文件大小，还没有回环 HTTP + `Range`。将来换成原生 scheme 或回环服务时只需改 `nativeAudioUrlForRef`（安卓侧 `LocalAudioServer.java:643-694` 是参照实现，iOS ATS 需例外）。
-
-脚本断言（Windows，容器形态产物 `app/web`，URL `?debug=1&mocknative=1`，用同名 mock 插件顶替 `FoliaLocal`）：
-
-- `导入 结果: 去重 曲库里已有 m2-sync.wav ref=m2-sync.wav 歌词=有`（上一轮记录仍在 IndexedDB 即重启留存的等价证据）。
-- `曲库 结果: 1 首 原生=1 沙盒文件=2 歌词=有`。
-- `导入曲播放 结果: 起点 t=0.01 显示=起点 src=blob:http://127.0.`，随后 `t=4.82|paused=0|store=PLAYING|idx=1`。
-- `npx tsc --noEmit` 0 行；`npm.cmd run web:build` → `precache 262 entries (20719.08 KiB)`、`app/web: 1904 个文件, 31.4 MB`、`Sync finished in 0.566s`。
-
-界面实测（Windows 浏览器 lane 看到的真实画面）：播放条切到导入曲的标题，歌词舞台显示「起点」；调试台读数与按钮同屏可见。
-
-iOS 模拟器验收（GitHub Actions `macos-15`，run 20 `46608341252`，提交 `b01f191`，两台各跑两个用例，`Executed 2 tests, with 0 failures`）：
-
-- iPhone 17 Pro（竖屏，UDID `40A21894-B2EA-46E8-86C3-96B6C28B749F`，iOS 26.2）：`testImportedTrackSurvivesRelaunch passed (20.453 seconds)`，读数 `导入 结果: 1 首 m2-sync.wav 时长=24000ms 歌词=有 ref=FA44C2AF-1B81-49FE-A00C-2E2A238C09EC.wav`、`曲库 结果: 1 首 原生=1 沙盒文件=2 歌词=有`、`导入曲播放 结果: 起点 t=0.00 显示=起点 src=blob:capacitor://l`、`重启后读曲库 结果: 1 首 原生=1 沙盒文件=2 歌词=有`、`重启后播放导入曲 结果: 起点 t=0.00 显示=起点 src=blob:capacitor://l`、`导入验收 PASS`；播放器用例 `passed (38.107 seconds)`，`最终结论 PASS`。
-- iPad Pro 13-inch (M5)（横屏，UDID `E90749F9-1A49-4D08-B760-75F104D88418`，iOS 26.2）：`testImportedTrackSurvivesRelaunch passed (21.113 seconds)`，同一组读数（`ref=8F14EE7C-D51A-4E8C-9301-526E7A724E7B.wav`、`导入曲播放 结果: 起点 t=0.10 显示=起点 src=blob:capacitor://l`、`导入验收 PASS`）；播放器用例 `passed (43.336 seconds)`，`生效方向 landscape`，`最终结论 PASS`。
-- 界面实测（模拟器截图，导入用例现场）：`docs/handoff/ci-run20/ios-sim-iphone-portrait/stage-import-portrait.png`（竖屏舞台显示「起」，播放条标题 `m2 / sync` + 暂停按钮，调试台 8 个按钮两行排布、读数可读）、`docs/handoff/ci-run20/ios-sim-ipad-landscape/stage-import-landscape.png`（横屏舞台 + 单行按钮 + `NOW PLAYING` 播放条与进度条，无裁切）、重启后同帧的 `stage-relaunch-portrait.png` / `stage-relaunch-landscape.png`。
-- 沙盒与索引证据：`importFixture` 落的是 UUID 文件名（`FA44C2AF-….wav` / `8F14EE7C-….wav`），曲库记录里的 `ref` 与之一致，`沙盒文件=2` 说明音频与同名 `.lrc` 都进了 `Documents/FoliaLibrary`；重启后 `原生=1 沙盒文件=2` 不变，证明重启后文件与 IndexedDB 记录都还在。
-- 证据目录：`docs/handoff/ci-run20/ios-sim-{iphone-portrait,ipad-landscape}/`（`test-*.log`、`ops-*.json`、`stage-*.png`、`smoke-*.png/json`、`sim-devices-*.json`、`xcode-version-*.txt`、`xcodebuild-list-*.txt`）。原始 `.xcresult` 与 `syslog-*.txt` 体积过大（单个 145 MB / 15 MB），已在 `.gitignore` 排除，只留在 CI artifact 里。
-
-待验证项（交接给下一步或负责人手测）：
-
-- 系统文件选择器的真实选取与取消：CI 驱动不了 `UIDocumentPickerViewController`，模拟器测试走 `importFixture` 直接落沙盒；真机/模拟器手动导入一轮仍是必需验收项。
-- 队列、当前曲目、播放位置的持久化与恢复：上游已有 `persistLastPlaybackCache` 与 `src/components/app/playback/restore/useSessionRestoreController.ts`，重启后会走 `restorePlaybackSourceForSong` → `getAudioFromLocalSong`，也就是原生 Blob 分支；这条恢复路径在 iOS 上的实测结果还没有（当前重启用例只断言曲库与可播放资源）。
-- 真机：锁屏续播、音频中断恢复、iPhone/iPad 分屏下的长歌词布局都需要真机复验；模拟器只能证明链路与布局骨架。
