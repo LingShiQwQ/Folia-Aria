@@ -21,6 +21,7 @@ import { useAppViewStore } from '../stores/useAppViewStore';
 import { PlayerState, type LyricData, type SongResult } from '../types';
 import { parseLyricsByFormat } from '../utils/lyrics/parserCore';
 import { findLatestActiveLineIndex } from '../utils/appPlaybackHelpers';
+import { LRC_TEXT, WAV_BASE64 } from './fixtureData';
 
 const FIXTURE_AUDIO = '/debug/m2-sync.wav';
 const FIXTURE_LRC = '/debug/m2-sync.lrc';
@@ -51,11 +52,16 @@ let durationSynced = false;
 // 第一次观察到暂停时的位置与时刻；连续 4 s 以上位置不变才算“暂停保持”。
 let pauseAnchor: { t: number; at: number } | null = null;
 
-/** 活动音轨：优先认测试曲的 <audio>，否则取第一个未在播放的音轨。 */
+/** 活动音轨：认 store 里 audioSrc 对应的 <audio>，其次认测试曲，最后取第一个音轨。 */
 function audioElement(): HTMLAudioElement | null {
     const nodes = Array.from(document.querySelectorAll('audio'));
-    const mine = nodes.find((el) => (el.currentSrc || el.src || '').includes('m2-sync'));
-    return (mine ?? nodes[0]) as HTMLAudioElement | null;
+    const src = usePlaybackStore.getState().audioSrc;
+    if (src) {
+        const mine = nodes.find((el) => el.currentSrc === src || el.src === src);
+        if (mine) return mine as HTMLAudioElement;
+    }
+    const legacy = nodes.find((el) => (el.currentSrc || el.src || '').includes('m2-sync'));
+    return (legacy ?? nodes[0]) as HTMLAudioElement | null;
 }
 
 function buildSong(durationSec: number): SongResult {
@@ -68,14 +74,34 @@ function buildSong(durationSec: number): SongResult {
     };
 }
 
+/** base64 → 字节数组（WKWebView 里 fetch 拿不到包内静态文件，测试曲以 base64 编进 bundle）。 */
+function decodeBase64(base64: string): Uint8Array {
+    const bin = atob(base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+}
+
 async function loadFixture(): Promise<void> {
     if (debug.loaded) return;
-    const [audioRes, lrcRes] = await Promise.all([fetch(FIXTURE_AUDIO), fetch(FIXTURE_LRC)]);
-    if (!audioRes.ok) throw new Error(`测试曲 HTTP ${audioRes.status}`);
-    if (!lrcRes.ok) throw new Error(`测试歌词 HTTP ${lrcRes.status}`);
-    const parsed = parseLyricsByFormat('lrc', await lrcRes.text());
+    let parsed: LyricData | null = null;
+    let wavBytes: Uint8Array | null = null;
+    if (LRC_TEXT && WAV_BASE64) {
+        parsed = parseLyricsByFormat('lrc', LRC_TEXT);
+        wavBytes = decodeBase64(WAV_BASE64);
+    } else {
+        // 兜底：Windows 静态服务器验证时仍能直接读 public/debug/。
+        const [audioRes, lrcRes] = await Promise.all([fetch(FIXTURE_AUDIO), fetch(FIXTURE_LRC)]);
+        if (!audioRes.ok) throw new Error(`测试曲 HTTP ${audioRes.status}`);
+        if (!lrcRes.ok) throw new Error(`测试歌词 HTTP ${lrcRes.status}`);
+        parsed = parseLyricsByFormat('lrc', await lrcRes.text());
+        wavBytes = new Uint8Array(await audioRes.arrayBuffer());
+    }
     if (!parsed || !parsed.lines?.length) throw new Error('LRC 解析不出任何行');
-    const blob = new Blob([await audioRes.arrayBuffer()], { type: 'audio/wav' });
+    // 拷进一个干净的 ArrayBuffer：TS 7 不把 Uint8Array<ArrayBufferLike> 当 BlobPart。
+    const buffer = new ArrayBuffer(wavBytes.length);
+    new Uint8Array(buffer).set(wavBytes);
+    const blob = new Blob([buffer], { type: 'audio/wav' });
     const url = URL.createObjectURL(blob);
     lyrics = parsed;
     setCurrentSong(buildSong(FIXTURE_DURATION_SEC));
@@ -240,8 +266,9 @@ export async function installFoliaDebugHarness(): Promise<void> {
         for (let i = 0; i < 120 && !audioElement(); i += 1) {
             await new Promise((resolve) => window.setTimeout(resolve, 100));
         }
-        useAppViewStore.getState().setView('player');
     } catch (error) {
         debug.failures.push(`调试台初始化失败: ${String(error)}`);
     }
+    // 就算测试曲没灌进去也要停在舞台上，截图才看得到歌词舞台。
+    useAppViewStore.getState().setView('player');
 }

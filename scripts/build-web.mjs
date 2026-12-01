@@ -62,6 +62,19 @@ const patch = `\n// ${HARNESS_MARKER}:begin 第三步验收调试台，只在 VI
 fs.writeFileSync(entryPath, entry + patch, 'utf8');
 console.log(`  public/debug/{m2-sync.wav,m2-sync.lrc} + src/debug/foliaIosHarness.tsx ✓`);
 
+// WKWebView 里 fetch('/debug/...') 返回 HTTP 0（包内静态资源走自定义 scheme，不是 http），
+// 所以测试曲和歌词直接编进 bundle：生成 src/debug/fixtureData.ts。
+const fixtureLrc = fs.readFileSync(path.join(REPO, 'test', 'fixtures', 'm2', 'm2-sync.lrc'), 'utf8');
+const fixtureWavB64 = fs.readFileSync(path.join(REPO, 'test', 'fixtures', 'm2', 'm2-sync.wav')).toString('base64');
+fs.writeFileSync(
+    path.join(REF, 'src', 'debug', 'fixtureData.ts'),
+    '// 由 Folia-iOS/scripts/build-web.mjs 生成，勿手改。\n'
+    + `export const LRC_TEXT = ${JSON.stringify(fixtureLrc)};\n`
+    + `export const WAV_BASE64 = ${JSON.stringify(fixtureWavB64)};\n`,
+    'utf8',
+);
+console.log(`  src/debug/fixtureData.ts ✓（wav base64 ${fixtureWavB64.length} 字符）`);
+
 // Windows 下 .cmd 垫片必须经 shell 启动，否则 spawnSync 报 EINVAL；macOS/Linux 没有 .cmd。
 const IS_WIN = process.platform === 'win32';
 const NPM = IS_WIN ? 'npm.cmd' : 'npm';
