@@ -124,6 +124,14 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             2>&1 | tee "$EVIDENCE_DIR/test-${{ matrix.label }}.log" | tail -60
 
+      - name: 采集模拟器里的应用日志
+        if: always()
+        run: |
+          xcrun simctl spawn "$SIM_UDID" log show --style compact --last 4m \
+            --predicate 'process == "App" or process == "SpringBoard"' \
+            > "$EVIDENCE_DIR/syslog-${{ matrix.label }}.txt" 2>&1 || true
+          wc -l "$EVIDENCE_DIR/syslog-${{ matrix.label }}.txt" || true
+
       - name: 失败时也保留截图
         if: always()
         run: |

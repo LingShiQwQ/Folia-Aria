@@ -29,7 +29,7 @@ function simctl(args, allowFail = false) {
         return execFileSync('xcrun', ['simctl', ...args], { encoding: 'utf8' });
     } catch (error) {
         const text = `${error.stdout ?? ''}${error.stderr ?? ''}`;
-        if (allowFail && /already booted|has already been booted/i.test(text)) return text;
+        if (allowFail && /already booted|has already been booted|found nothing to terminate/i.test(text)) return text;
         console.error(`[error] xcrun simctl ${args.join(' ')} 失败：\n${text || error.message}`);
         throw error;
     }
