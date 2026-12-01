@@ -157,13 +157,14 @@ const SERVICE_EDITS = [
         addition: [
             '// folia-ios-native:begin iOS 导入与取回（系统文件选择器 + 沙盒副本 + Blob URL 喂 <audio>）',
             '/** 把原生选择器（或构建产物里的测试曲）复制进来的曲目写成 LocalSong 并存库。 */',
-            'export async function importIosNativeLibrary(source: \'picker\' | \'fixture\' = \'picker\'): Promise<LocalSong[]> {',
+            'export async function importIosNativeLibrary(source: \'picker\' | \'fixture\' = \'picker\', report?: (message: string) => void): Promise<LocalSong[]> {',
             '    const result = source === \'fixture\' ? await importNativeFixture() : await pickNativeAudio();',
             '    if (result.cancelled) {',
             '        noteNativeStep(`${source}:用户在文件选择器里取消了`);',
             '        return [];',
             '    }',
             '    if (result.tracks.length === 0) {',
+            '        report?.(result.failures[0]?.error || "请选择音频文件，歌词可以和音频一起导入。");',
             '        noteNativeStep(`${source}:没拿到可导入的音频`);',
             '        return [];',
             '    }',
@@ -192,6 +193,7 @@ const SERVICE_EDITS = [
             '        notifyLocalMusicUpdated();',
             '    }',
             '    noteNativeStep(`${source}:入库 ${songs.length} 首`);',
+            '    report?.((songs.length ? `已导入 ${songs.length} 首` : "所选歌曲已在曲库中") + (result.failures.length ? `；${result.failures.length} 个文件失败：${result.failures[0].error}` : ""));',
             '    return songs;',
             '}',
             '',
@@ -320,6 +322,40 @@ const SERVICE_EDITS = [
 
 applyIosEdits('src/types.ts', TYPES_EDITS);
 applyIosEdits('src/services/localMusicService.ts', SERVICE_EDITS);
+
+for (const name of ['IosMusic.tsx', 'iosMusic.css']) {
+    fs.copyFileSync(path.join(REPO, 'overlay', name), path.join(REF, 'src', name));
+}
+function replaceMobileAnchor(file, before, after) {
+    const target = path.join(REF, file);
+    const source = fs.readFileSync(target, 'utf8').replace(/\r\n/g, '\n');
+    if (source.includes(after)) return;
+    if (source.split(before).length !== 2) throw new Error(`移动界面锚点不唯一: ${file}: ${before}`);
+    fs.writeFileSync(target, source.replace(before, () => after));
+}
+replaceMobileAnchor('src/services/localLibraryAvailability.ts', '  if (window.electron)',
+    '  if ((window as Window & { Capacitor?: { Plugins?: { FoliaLocal?: { pickAudio?: unknown } } } }).Capacitor?.Plugins?.FoliaLocal?.pickAudio) return { supported: true, reason: null };\n  if (window.electron)');
+replaceMobileAnchor('src/App.tsx', 'export default function App() {', `import IosMusic from './IosMusic';
+export default function App() {
+    const mobileDevice = import.meta.env.VITE_FOLIA_FIXTURE !== '1' && (window as Window & { Capacitor?: { getPlatform?: () => string } }).Capacitor?.getPlatform?.() === 'ios';
+    const [fullInterface, setFullInterface] = useState(false);`);
+replaceMobileAnchor('src/App.tsx', '            <WallToolsDockHost host={wallToolsHost}>', `            {mobileDevice && !fullInterface ? (
+                <IosMusic songs={localSongs} song={displaySong} playing={displayPlayerState === PlayerState.PLAYING}
+                    stage={currentView === 'player' && !!displaySong} duration={displayDuration}
+                    refresh={loadLocalSongs} play={async song => {
+                        await onPlayLocalSong(song, localSongs, { shouldNavigateToPlayer: false });
+                        const active = usePlaybackStore.getState().currentSong;
+                        if (isLocalPlaybackSong(active) && active.localRef.songId === song.id) navigateToPlayer();
+                        else if (!active || !isLocalPlaybackSong(active)) throw new Error('未能打开这首歌，请确认文件可读。');
+                    }} openLibrary={navigateToHome} openStage={navigateToPlayer} openFull={() => setFullInterface(true)}
+                    toggle={togglePlay} previous={() => { void handlePrevTrack(); }} next={() => { void handleNextTrack(); }} seek={seekMainAudio}>
+                    <SceneHost {...visualizerRendererModel} songThemePair={songThemePair} animateStyleSwitch />
+                </IosMusic>
+            ) : <>
+            {mobileDevice && <button className="ios-return" onClick={() => { setFullInterface(false); navigateToHome(); }}>返回曲库</button>}
+            <WallToolsDockHost host={wallToolsHost}>`);
+replaceMobileAnchor('src/App.tsx', '        </AppShell>', '            </>}\n        </AppShell>');
+replaceMobileAnchor('index.html', 'width=device-width, initial-scale=1.0', 'width=device-width, initial-scale=1.0, viewport-fit=cover');
 console.log(`  src/services/iosLocalMusic.ts + 上游原生分支补丁 ✓`);
 
 // Windows 下 .cmd 垫片必须经 shell 启动，否则 spawnSync 报 EINVAL；macOS/Linux 没有 .cmd。
@@ -346,7 +382,7 @@ step('3/6 类型检查');
         code = error.status ?? 1;
     }
     const lines = out.split('\n').filter(Boolean);
-    const mine = lines.filter((l) => /foliaIosHarness|iosLocalMusic|iosAudioBridge|folia-ios-native|folia-ios-audio|localMusicService|types\.ts|index\.tsx/.test(l));
+    const mine = lines.filter((l) => /IosMusic\.tsx|src\/App\.tsx|localLibraryAvailability|foliaIosHarness|iosLocalMusic|iosAudioBridge|folia-ios-native|folia-ios-audio|localMusicService|types\.ts|index\.tsx/.test(l));
     console.log(`  tsc 退出码 ${code}，共 ${lines.length} 行输出；本次改动相关 ${mine.length} 行`);
     for (const l of mine.slice(0, 20)) console.log(`    ${l}`);
     if (code !== 0 && mine.length === 0) console.log('    （基线本身有报错，与本次改动无关，前 5 行：）');

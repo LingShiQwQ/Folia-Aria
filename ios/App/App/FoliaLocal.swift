@@ -28,8 +28,16 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
     private var activePickerDelegate: FoliaPickerDelegate?
 
     @objc func pickAudio(_ call: CAPPluginCall) {
+        DispatchQueue.main.async { self.presentAudioPicker(call) }
+    }
+
+    private func presentAudioPicker(_ call: CAPPluginCall) {
         guard let presenter = bridge?.viewController else {
             call.reject("没有可用于弹出文件选择器的视图控制器")
+            return
+        }
+        guard activePickerDelegate == nil, presenter.presentedViewController == nil else {
+            call.reject("请关闭当前弹窗后再导入歌曲")
             return
         }
         var types: [UTType] = [.audio]
@@ -56,9 +64,7 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         activePickerDelegate = delegate
         picker.delegate = delegate
-        DispatchQueue.main.async {
-            presenter.present(picker, animated: true, completion: nil)
-        }
+        presenter.present(picker, animated: true)
     }
 
     /// 读取沙盒里的曲目资源，base64 返回。ref 只允许曲库目录内的文件名。
