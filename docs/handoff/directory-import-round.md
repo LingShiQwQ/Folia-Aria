@@ -1,5 +1,7 @@
 # 整目录导入轮（2026-12-02）
 
+> 已被取代：本文描述的是「把音频复制进沙盒 `Documents/FoliaLibrary`」的第一版（提交 `00cada4`），它仍然能读，但不再是当前方案。按修订后的 `AGENTS.md` 第 2 条，曲库改成共享目录原位索引（`Folia-Aria/Music` + 用户授权目录、`shared/<来源id>/<相对路径>` 引用、移除只删索引、匹配结果导出 `Folia-Aria/Matches`），见 `docs/handoff/shared-library-round.md`。本文保留下来记录入口链路与 CI 出包经过。
+
 结论：iOS 侧「选择一次音乐根目录 → 递归导入」已接通，曲库记录与队列引用在重复扫描时保持；歌词只在音频所在目录按同名配对。代码为 `ios/App/App/FoliaDirectoryScan.swift` + `ios/App/App/FoliaLocal.swift` 的 `pickFolder`，Web 侧由 `scripts/build-web.mjs` 把补丁写进上游 `src/services/localMusicService.ts`。本轮未改上游按钮语义，仍复用「本地」页签里的导入入口。
 
 ## 入口链路（没有新增按钮）
