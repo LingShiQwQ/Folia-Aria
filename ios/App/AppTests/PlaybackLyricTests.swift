@@ -37,36 +37,36 @@ final class PlaybackLyricTests: XCTestCase {
         let play = button("debug-play")
         XCTAssertTrue(play.waitForExistence(timeout: 90),
                       "90 秒内没有出现「播放测试曲」，说明 Web 包未加载或被弹窗挡住")
+
+        // 计时判定全部在页面里做（200ms 采样）并写成持久读数：模拟器里每次控件查询要
+        // 0.5 秒以上，Swift 追 0.6 秒的时间窗必然漏窗（iPad 横屏上一版就是这么超时的）。
         play.tap()
 
-        // 操作 1：顺播，在 2 / 10 / 18 秒读当前歌词行
-        try waitForTime(2.0)
-        record("顺播到2秒", 2.0)
-        try waitForTime(10.0)
-        record("顺播到10秒", 10.0)
-        try waitForTime(18.0)
-        record("顺播到18秒", 18.0)
+        // 操作 1：顺播，调试台自动记录 2 / 10 / 18 秒三个检查点的歌词行。
+        let checkpoints = try waitForReadout("debug-checkpoints", "检查点 结果:", ["起点", "中段", "终段"], timeout: 90)
+        record("顺播2/10/18秒", checkpoints)
 
-        // 操作 2：拖到 10 秒暂停，停 5 秒，状态应完全不变
+        // 操作 2：拖到 10 秒，应命中中段。
         button("debug-seek-10").tap()
-        try waitForTime(10.0)
-        button("debug-pause").tap()
-        let pausedState = stateText()
-        record("10秒暂停", 10.0)
-        Thread.sleep(forTimeInterval: 5.0)
-        XCTAssertEqual(stateText(), pausedState, "暂停 5 秒后播放状态发生了变化")
-        record("暂停5秒后", 10.0)
+        let forward = try waitForReadout("debug-op-forward", "拖到10秒 结果:", ["中段"], timeout: 45)
+        record("拖到10秒", forward)
 
-        // 操作 3：恢复并拖到 18 秒
+        // 操作 3：暂停 5 秒，位置和歌词行都不变。
+        button("debug-pause").tap()
+        let held = try waitForReadout("debug-op-pause", "暂停5秒 结果:", ["保持", "中段"], timeout: 45)
+        record("暂停5秒保持", held)
+        screenshot(named: "stage-pause-\(orientation)")
+
+        // 操作 4：恢复并拖到 18 秒，应命中终段。
         button("debug-resume").tap()
         button("debug-seek-18").tap()
-        try waitForTime(18.0)
-        record("恢复后拖到18秒", 18.0)
+        let back18 = try waitForReadout("debug-op-back18", "拖到18秒 结果:", ["终段"], timeout: 45)
+        record("恢复后拖到18秒", back18)
 
-        // 操作 4：拖回 2 秒
+        // 操作 5：拖回 2 秒，应回到起点。
         button("debug-seek-2").tap()
-        try waitForTime(2.0)
-        record("拖回2秒", 2.0)
+        let back2 = try waitForReadout("debug-op-back2", "拖回2秒 结果:", ["起点"], timeout: 45)
+        record("拖回2秒", back2)
 
         screenshot(named: "stage-\(orientation)")
 
@@ -117,28 +117,10 @@ final class PlaybackLyricTests: XCTestCase {
         return (el.value as? String) ?? ""
     }
 
-    private func waitForTime(_ seconds: Double) throws {
-        let deadline = Date().addingTimeInterval(25)
-        while Date() < deadline {
-            let text = stateText()
-            if let t = parseTime(text), abs(t - seconds) < 0.6 { return }
-            Thread.sleep(forTimeInterval: 0.25)
-        }
-        throw NSError(domain: "folia", code: 2,
-                      userInfo: [NSLocalizedDescriptionKey: "等待 \(seconds)s 超时，当前状态: \(stateText())"])
-    }
-
-    private func parseTime(_ text: String) -> Double? {
-        guard let range = text.range(of: "t=") else { return nil }
-        let tail = text[range.upperBound...].prefix(while: { $0 != " " && $0 != "|" && $0 != "," })
-        return Double(tail)
-    }
-
     // MARK: - 证据
 
-    private func record(_ op: String, _ checkpoint: Double) {
-        evidence.append(["op": op, "checkpoint": String(checkpoint), "state": stateText(),
-                         "line": lineText()])
+    private func record(_ op: String, _ detail: String) {
+        evidence.append(["op": op, "detail": detail, "state": stateText(), "line": lineText()])
     }
 
     private func evidenceDir() -> String? {
@@ -158,6 +140,21 @@ final class PlaybackLyricTests: XCTestCase {
         if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted]) {
             try? data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("ops.json"))
         }
+    }
+
+    /// 等一条持久读数出现并包含全部关键词。判定在页面里完成，这里只等结果，
+    /// 所以每次查询耗时 0.5 秒也无所谓——不存在“漏过 0.6 秒时间窗”的问题。
+    private func waitForReadout(_ identifier: String, _ prefix: String, _ mustContain: [String], timeout: TimeInterval) throws -> String {
+        let deadline = Date().addingTimeInterval(timeout)
+        var last = ""
+        while Date() < deadline {
+            last = readout(identifier, NSPredicate(format: "label CONTAINS %@", prefix))
+            if !last.isEmpty && mustContain.allSatisfy({ last.contains($0) }) { return last }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        throw NSError(domain: "folia", code: 2, userInfo: [
+            NSLocalizedDescriptionKey: "\(prefix) 在 \(Int(timeout)) 秒内没达成 \(mustContain.joined(separator: "/"))，最后读数: \(last.isEmpty ? "(空)" : last)"
+        ])
     }
 
     private func screenshot(named name: String) {

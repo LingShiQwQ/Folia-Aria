@@ -2,6 +2,17 @@
 // 由 scripts/build-web.mjs 写进上游检出的 src/debug/foliaIosHarness.tsx，
 // 只在 VITE_FOLIA_FIXTURE === '1' 时被 src/index.tsx 动态引入。
 //
+// 判定全部在页面里做（200ms 采样）并写成持久读数：模拟器里 XCUITest 每次控件查询要
+// 0.5 秒以上，赶不上 0.6 秒的时间窗，让 Swift 追时间点必然漏窗（iPad 横屏就是这么超时的）。
+// 读数约定（每条都是持久 aria-label，Swift 按 `… 结果:` 片段定位）：
+//   #debug-state       t=<秒>|paused=<0|1>|line=<当前行>|pick=<选择器行>|store=<PlayerState>|idx=<currentLineIndex>
+//   #debug-checkpoints 检查点 结果: 2秒=<行> 10秒=<行> 18秒=<行>
+//   #debug-op-forward  拖到10秒 结果: 中段 t=10.04 | 未达成 … | 等待中
+//   #debug-op-pause    暂停5秒 结果: 保持 中段区间 t=10.04 歌词=…… 未变化 | 未达成 … | 等待中
+//   #debug-op-back18   拖到18秒 结果: 终段 t=18.03 | 未达成 … | 等待中
+//   #debug-op-back2    拖回2秒 结果: 起点 t=2.01 | 未达成 … | 等待中
+//   #debug-result      PASS | FAIL <原因>
+//
 // 它不重写歌词逻辑：灌进去之后，走的是上游自己的链路
 //   <audio> onPlay/onPlaying → motionSignals.currentTime → usePlaybackVisualizerBridge
 //   → findLatestActiveLineIndex → showLine → classic Visualizer 的 DOM 文本。
@@ -29,6 +40,9 @@ const FIXTURE_NAME = '调试测试曲';
 // m2-sync.wav 的实测时长（test/fixtures/make-m2-fixture.mjs 生成 24 s）；真正加载后以音轨为准。
 const FIXTURE_DURATION_SEC = 24;
 const CHECKPOINTS = [2, 10, 18];
+// parseLRC 会在两句之间补 `......` 幕间行，所以某个时刻“正在显示的行”不等于“这句所在的那一段”。
+// 判定用段落：位置落在哪一段，就该命中那句歌词。
+const INTERLUDE = '......';
 
 interface DebugState {
     ready: boolean;
@@ -49,8 +63,20 @@ const debug: DebugState = {
 let lyrics: LyricData | null = null;
 let panel: HTMLElement | null = null;
 let durationSynced = false;
-// 第一次观察到暂停时的位置与时刻；连续 4 s 以上位置不变才算“暂停保持”。
-let pauseAnchor: { t: number; at: number } | null = null;
+// 第一次观察到暂停时的位置、时刻与当时的歌词行；连续 4 s 以上位置不变才算“暂停保持”。
+let pauseAnchor: { t: number; at: number; line: string; segment: string } | null = null;
+
+// 四项操作各留一条持久读数：target 是拖动后的期望位置，want 是该位置应命中的歌词行。
+const OPS = {
+    forward: { readout: 'debug-op-forward', label: '拖到10秒', want: '中段', target: 10 as number | null },
+    pause: { readout: 'debug-op-pause', label: '暂停5秒', want: '中段', target: null as number | null },
+    back18: { readout: 'debug-op-back18', label: '拖到18秒', want: '终段', target: 18 as number | null },
+    back2: { readout: 'debug-op-back2', label: '拖回2秒', want: '起点', target: 2 as number | null },
+};
+type OpKey = keyof typeof OPS;
+const OP_KEYS = Object.keys(OPS) as OpKey[];
+let activeOp: OpKey | null = null;
+const opResults: Partial<Record<OpKey, string>> = {};
 
 /** 活动音轨：认 store 里 audioSrc 对应的 <audio>，其次认测试曲，最后取第一个音轨。 */
 function audioElement(): HTMLAudioElement | null {
@@ -121,6 +147,17 @@ function currentLineText(time: number): string {
     return lyrics.lines[index]?.fullText ?? '';
 }
 
+/** 位置所属的歌词段落：跳过幕间行往前找最近的有字歌词。判定按段落，不受幕间行影响。 */
+function segmentLineText(time: number): string {
+    if (!lyrics) return '';
+    const index = findLatestActiveLineIndex(lyrics.lines, time);
+    for (let i = index; i >= 0; i -= 1) {
+        const text = lyrics.lines[i]?.fullText ?? '';
+        if (text && text !== INTERLUDE) return text;
+    }
+    return '';
+}
+
 /** 应用自己认定的当前行（显示层 + currentLineIndex）：舞台渲染的就是这一行。 */
 function appLineText(): string {
     const store = usePlaybackStore.getState();
@@ -129,9 +166,34 @@ function appLineText(): string {
     return data.lines[store.currentLineIndex]?.fullText ?? '';
 }
 
+/** 把一条读数写成持久文本（textContent + aria-label），Swift 端读 aria-label。 */
+function setReadout(id: string, text: string): void {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = text;
+    el.setAttribute('aria-label', text);
+}
+
+/** 开始观察一项操作：先把读数改成等待中，命中时由采样循环改写为结果。 */
+function startOp(key: OpKey): void {
+    activeOp = key;
+    delete opResults[key];
+    setReadout(OPS[key].readout, `${OPS[key].label} 结果: 等待中`);
+}
+
+function finishOp(key: OpKey, text: string): void {
+    opResults[key] = text;
+    setReadout(OPS[key].readout, text);
+    if (activeOp === key) activeOp = null;
+}
+
 function play(): void {
     const audio = audioElement();
     if (!audio) { debug.failures.push('找不到 <audio> 元素'); return; }
+    // 暂停还没撑满 4 s 就被恢复，这项操作按未达成记录，免得读数一直停在等待中。
+    if (activeOp === 'pause' && opResults.pause === undefined) {
+        finishOp('pause', '暂停5秒 结果: 未达成 提前恢复');
+    }
     void audio.play().then(() => setPlayerState(PlayerState.PLAYING), (error: unknown) => {
         debug.failures.push(`play() 拒绝: ${String(error)}`);
     });
@@ -141,6 +203,10 @@ function play(): void {
 function pause(): void {
     audioElement()?.pause();
     setPlayerState(PlayerState.PAUSED);
+    // 每次按下暂停都重新测一遍“暂停保持”，Swift 按这条读数断言。
+    delete debug.checkpoints.pausedHeld;
+    pauseAnchor = null;
+    startOp('pause');
 }
 
 /** 模仿 App.tsx:2039 seekMainAudio：设位置，暂停中则顺带恢复。 */
@@ -151,6 +217,8 @@ function seek(seconds: number): void {
     if (audio.paused) {
         void audio.play().then(() => setPlayerState(PlayerState.PLAYING));
     }
+    const key = OP_KEYS.find((k) => OPS[k].target === seconds);
+    if (key) startOp(key);
 }
 
 function stateLine(): string {
@@ -168,13 +236,16 @@ function stateLine(): string {
     ].join('|');
 }
 
-/** 四项操作的期望歌词行：起点 / 中段 / 终段。 */
+/** 顺播检查点 + 四项操作读数全部达成才是 PASS。 */
 function verdict(): string {
     const want = ['起点', '中段', '终段'];
     const got = CHECKPOINTS.map((sec) => debug.checkpoints[String(sec)] ?? '');
     const matched = want.every((text, i) => got[i] === text);
     const pauseHeld = debug.checkpoints.pausedHeld === 'yes';
-    return matched && pauseHeld ? 'PASS' : `FAIL got=${JSON.stringify(got)} pauseHeld=${pauseHeld ? 'yes' : 'no'}`;
+    const ops = OP_KEYS.map((k) => opResults[k] ?? '未完成');
+    const opsOk = ops.every((s) => !s.includes('未完成') && !s.includes('未达成'));
+    if (matched && pauseHeld && opsOk) return 'PASS';
+    return `FAIL got=${JSON.stringify(got)} pauseHeld=${pauseHeld ? 'yes' : 'no'} ops=${JSON.stringify(ops)}`;
 }
 
 function mount(): void {
@@ -206,6 +277,16 @@ function mount(): void {
     const line = document.createElement('div');
     line.id = 'debug-line';
     panel.appendChild(line);
+    const checkpoints = document.createElement('div');
+    checkpoints.id = 'debug-checkpoints';
+    checkpoints.setAttribute('aria-label', '检查点 结果: 等待中');
+    panel.appendChild(checkpoints);
+    for (const key of OP_KEYS) {
+        const row = document.createElement('div');
+        row.id = OPS[key].readout;
+        row.setAttribute('aria-label', `${OPS[key].label} 结果: 等待中`);
+        panel.appendChild(row);
+    }
     const result = document.createElement('div');
     result.id = 'debug-result';
     panel.appendChild(result);
@@ -231,20 +312,48 @@ function mount(): void {
             const appLine = appLineText();
             for (const sec of CHECKPOINTS) {
                 if (Math.abs(t - sec) < 0.35 && debug.checkpoints[String(sec)] === undefined) {
-                    // 记录应用自己认定的行：舞台上显示的就是它。
-                    debug.checkpoints[String(sec)] = appLine;
+                    // 记录应用自己认定的行：舞台上显示的就是它；正落在幕间行时退回该位置所属的段落。
+                    debug.checkpoints[String(sec)] = (appLine && appLine !== INTERLUDE ? appLine : segmentLineText(t)) || '空';
                 }
             }
-            // 暂停保持：第一次看到暂停时记下位置，之后连续 4 s 以上仍暂停且位置不动才算 yes。
+            // 放完就从头续播：应用会在片尾转 IDLE，测试中途停在片尾会让后面的操作没意义。
+            if (!audio.paused && Number.isFinite(audio.duration) && audio.duration > 0 && t >= audio.duration - 0.25) {
+                try {
+                    audio.currentTime = 0;
+                } catch {
+                    /* 位置设置失败就等下一次采样 */
+                }
+            }
+            // 暂停保持：第一次看到暂停时记下位置、显示行与所属段落，之后连续 4 s 以上仍暂停且位置不动才算 yes。
             if (audio.paused) {
-                pauseAnchor ??= { t, at: Date.now() };
+                pauseAnchor ??= { t, at: Date.now(), line: appLineText(), segment: segmentLineText(t) };
                 if (Date.now() - pauseAnchor.at >= 4000 && Math.abs(t - pauseAnchor.t) < 0.2) {
                     debug.checkpoints.pausedHeld = 'yes';
+                    if (activeOp === 'pause') {
+                        const sameLine = appLineText() === pauseAnchor.line;
+                        finishOp(
+                            'pause',
+                            pauseAnchor.segment.includes(OPS.pause.want) && sameLine
+                                ? `暂停5秒 结果: 保持 ${OPS.pause.want}区间 t=${pauseAnchor.t.toFixed(2)} 歌词=${pauseAnchor.line || '空'} 未变化`
+                                : `暂停5秒 结果: 未达成 位置=${pauseAnchor.t.toFixed(2)} 区间=${pauseAnchor.segment || '空'} 歌词=${pauseAnchor.line || '空'}${sameLine ? '' : ' 已变化'}`,
+                        );
+                    }
                 }
             } else {
                 pauseAnchor = null;
             }
+            // 拖动类操作：命中目标位置 ±0.6 s 且该位置属于期望歌词段落即达成。
+            if (activeOp) {
+                const op = OPS[activeOp];
+                if (op.target !== null && Math.abs(t - op.target) < 0.6) {
+                    const segment = segmentLineText(t);
+                    if (segment.includes(op.want)) {
+                        finishOp(activeOp, `${op.label} 结果: ${op.want} t=${t.toFixed(2)}`);
+                    }
+                }
+            }
         }
+        setReadout('debug-checkpoints', `检查点 结果: ${CHECKPOINTS.map((sec) => `${sec}秒=${debug.checkpoints[String(sec)] ?? '未命中'}`).join(' ')}`);
         line.textContent = `${appLineText()} / ${currentLineText(audio ? audio.currentTime : 0)}`;
         line.setAttribute('aria-label', line.textContent ?? '');
         result.textContent = verdict();
