@@ -29,9 +29,9 @@ enum FoliaDirectoryScanner {
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
         for byte in "\(rootName)/\(relativePath)".utf8 {
             hash ^= UInt64(byte)
-            hash = hash.multiplied(by: 0x1000_0000_01b3, reportingOverflow: true).0
+            hash = hash &* 0x1000_0000_01b3
         }
-        return String(format: "dir-%016x", hash)
+        return String(format: "dir-%016llx", hash)
     }
 
     /// 扩展名是不是音频。
@@ -57,7 +57,8 @@ enum FoliaDirectoryScanner {
         while let (dir, dirRelative) = pending.popLast() {
             let entries: [URL]
             do {
-                entries = try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys, options: [.skipsHiddenKeys])
+                // 不用 .skipsHiddenKeys（各 SDK 的 options 类型名不一致），显式按名字过滤隐藏项。
+                entries = try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys, options: [])
             } catch {
                 result.failures.append(["file": dirRelative.isEmpty ? root.lastPathComponent : dirRelative,
                                         "error": "读不了这个目录：\(error.localizedDescription)"])
@@ -65,6 +66,7 @@ enum FoliaDirectoryScanner {
             }
             for url in entries {
                 let relative = dirRelative.isEmpty ? url.lastPathComponent : "\(dirRelative)/\(url.lastPathComponent)"
+                if url.lastPathComponent.hasPrefix(".") { continue }
                 if isSymlink(url) { continue }
                 switch kind(of: url, fm: fm) {
                 case .directory:
@@ -161,7 +163,7 @@ enum FoliaDirectoryScanner {
             }
         }
         let attrs = try? fm.attributesOfItem(atPath: url.path)
-        switch attrs?.type as? FileAttributeType {
+        switch attrs?[.type] as? FileAttributeType {
         case .typeDirectory: return .directory
         case .typeRegular: return .regular
         default: return .other

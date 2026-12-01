@@ -38,3 +38,14 @@
 3. 重复导入同一目录：歌名/歌词手动修改是否保留、队列是否不断链、更新提示是否可读。
 4. 同名不同专辑的歌是否各自配对到本目录歌词。
 5. iOS 13 设备是否退化成文件多选而不是崩在 `pickFolder`。
+
+## CI 首轮结果（run 46724767005，head 00cada4）
+
+`scan-tests` 失败在 Swift 编译，两个出包任务因 `needs: scan-tests` 被跳过，所以这一版没有出 IPA。报错原文（`docs/handoff/ci-run-46724767005/ios-scan-tests/test.log`，全部在 `ios/App/App/FoliaDirectoryScan.swift`）：
+
+- `:32:25: error: value of type 'UInt64' has no member 'multiplied'`
+- `:60:108: error: type 'FileManager.DirectoryEnumerationOptions' ... has no member 'skipsHiddenKeys'`
+- `:164:23: error: value of type '[FileAttributeKey : Any]' has no member 'type'`
+
+已修：溢出乘改用 `hash &* 0x1000_0000_01b3` 并把 id 格式写成 `%016llx`（`%016x` 配 UInt64 可变参数不对）；列目录用 `options: []` 加显式按名字过滤隐藏项（`skipsHiddenKeys` 是 `URLDirectoryOptions` 的成员，不是 `FileManager.DirectoryEnumerationOptions`）；属性字典按 `attrs?[.type] as? FileAttributeType` 取。这些 API 差异只有真编译才有，Windows 侧看不到，所以扫描单测 job 挡出包这条保留。
+
