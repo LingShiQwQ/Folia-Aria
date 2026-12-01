@@ -111,7 +111,7 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         let lyricURL = FoliaLibraryStore.bundleWebFile(named: lyricName)
-        let track = FoliaLibraryStore.import(from: audioURL, lyric: lyricURL, fallbackTitle: (audioName as NSString).deletingPathExtension)
+        let track = FoliaLibraryStore.importFile(from: audioURL, lyric: lyricURL, fallbackTitle: (audioName as NSString).deletingPathExtension)
         switch track {
         case .ok(let record):
             call.resolve(["cancelled": false, "picked": 1, "copied": 1, "tracks": [record], "failures": []])
