@@ -62,9 +62,12 @@ const patch = `\n// ${HARNESS_MARKER}:begin 第三步验收调试台，只在 VI
 fs.writeFileSync(entryPath, entry + patch, 'utf8');
 console.log(`  public/debug/{m2-sync.wav,m2-sync.lrc} + src/debug/foliaIosHarness.tsx ✓`);
 
-// Windows 下 .cmd 垫片必须经 shell 启动，否则 spawnSync 报 EINVAL。
+// Windows 下 .cmd 垫片必须经 shell 启动，否则 spawnSync 报 EINVAL；macOS/Linux 没有 .cmd。
+const IS_WIN = process.platform === 'win32';
+const NPM = IS_WIN ? 'npm.cmd' : 'npm';
+const NPX = IS_WIN ? 'npx.cmd' : 'npx';
 function run(cmd, args, opts = {}) {
-    return execFileSync(cmd, args, { shell: true, ...opts });
+    return execFileSync(cmd, args, { shell: IS_WIN, ...opts });
 }
 
 step('3/6 类型检查');
@@ -72,7 +75,7 @@ step('3/6 类型检查');
     let out = '';
     let code = 0;
     try {
-        out = run('npx.cmd', ['tsc', '--noEmit', '-p', 'tsconfig.json'], {
+        out = run(NPX, ['tsc', '--noEmit', '-p', 'tsconfig.json'], {
             cwd: REF,
             env: cleanEnv({ VITE_FOLIA_FIXTURE: '1' }),
             encoding: 'utf8',
@@ -91,7 +94,7 @@ step('3/6 类型检查');
 }
 
 step('4/6 构建（ELECTRON=true 让 base 变相对路径）');
-run('npm.cmd', ['run', 'build'], {
+run(NPM, ['run', 'build'], {
     cwd: REF,
     env: cleanEnv({ ELECTRON: 'true', VITE_FOLIA_FIXTURE: '1' }),
     stdio: 'inherit',
@@ -134,7 +137,7 @@ step('6/6 cap sync ios');
 if (noSync) {
     console.log('  跳过（--no-sync）');
 } else {
-    run('npx.cmd', ['cap', 'sync', 'ios'], { cwd: REPO, env: cleanEnv(), stdio: 'inherit' });
+    run(NPX, ['cap', 'sync', 'ios'], { cwd: REPO, env: cleanEnv(), stdio: 'inherit' });
 }
 
 console.log('\n[build-web] 完成');
