@@ -1,0 +1,14 @@
+# 依赖与构建产物（Web 产物按 scripts/build-web.mjs 重建，不入库）
+node_modules/
+app/web/
+dist/
+
+# Xcode 中间产物（Capacitor 的 ios/.gitignore 覆盖 App/build、App/App/public 等）
+ios/App/build/
+ios/App/DerivedData/
+xcuserdata/
+
+# CI 证据本地下载位（跑完 CI 后按需强制提交）
+docs/handoff/ios-sim/
+
+.DS_Store

@@ -1,0 +1,21 @@
+{
+  "builtAt": "2026-12-01T02:43:08.134Z",
+  "upstreamSha": "a82d000d077e4731427bff895db5dc6b3c3c8c7b",
+  "upstreamDirty": [
+    "M src/index.tsx",
+    "?? public/debug/",
+    "?? src/debug/"
+  ],
+  "env": {
+    "ELECTRON": "true",
+    "VITE_FOLIA_FIXTURE": "1"
+  },
+  "webFiles": 1905,
+  "webBytes": 30076858,
+  "entry": "index.html",
+  "fixture": [
+    "debug/m2-sync.wav",
+    "debug/m2-sync.lrc"
+  ],
+  "serviceWorkerRemoved": true
+}

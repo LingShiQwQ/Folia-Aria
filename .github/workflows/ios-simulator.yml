@@ -1,0 +1,139 @@
+name: iOS 模拟器验收
+
+# 第三步：在 iPhone 和 iPad 模拟器上复验单曲播放与歌词同步。
+# 上游 Web 检出按固定提交重建，XCUITest 用真实控件跑播放 / 暂停保持 / 双向拖动。
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS runner 标签'
+        required: false
+        default: 'macos-15'
+        type: string
+  push:
+    branches: [master]
+
+env:
+  UPSTREAM_SHA: a82d000d077e4731427bff895db5dc6b3c3c8c7b
+  EVIDENCE_DIR: docs/handoff/ios-sim
+
+jobs:
+  simulator:
+    name: ${{ matrix.label }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: iphone-portrait
+            kind: iphone
+            orientation: portrait
+          - label: ipad-landscape
+            kind: ipad
+            orientation: landscape
+
+    steps:
+      - name: 检出本仓库
+        uses: actions/checkout@v4
+
+      - name: 准备 Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: 安装容器依赖（CapApp-SPM 从 node_modules 解析 Capacitor）
+        run: |
+          npm ci
+          node -e "console.log('node', process.version)"
+          npx cap --version
+
+      - name: 取上游 Web 检出（固定提交）
+        run: |
+          git clone --depth 1 https://github.com/chthollyphile/folia-major "$RUNNER_TEMP/folia-web-reference"
+          git -C "$RUNNER_TEMP/folia-web-reference" fetch --depth 1 origin "$UPSTREAM_SHA"
+          git -C "$RUNNER_TEMP/folia-web-reference" checkout "$UPSTREAM_SHA"
+          git -C "$RUNNER_TEMP/folia-web-reference" rev-parse HEAD
+          npm --prefix "$RUNNER_TEMP/folia-web-reference" ci
+
+      - name: 构建 Web 产物并同步进容器
+        env:
+          FOLIA_WEB_REF: ${{ runner.temp }}/folia-web-reference
+        run: |
+          node scripts/build-web.mjs
+          ls -l app/web | head -5
+
+      - name: 记录 macOS 工具链与可用模拟器
+        run: |
+          mkdir -p "$EVIDENCE_DIR"
+          xcodebuild -version | tee "$EVIDENCE_DIR/xcode-version-${{ matrix.label }}.txt"
+          xcodebuild -list -project ios/App/App.xcodeproj | tee "$EVIDENCE_DIR/xcodebuild-list-${{ matrix.label }}.txt"
+          node scripts/ios-sim-list.mjs --out "$EVIDENCE_DIR/sim-devices-${{ matrix.label }}.json"
+
+      - name: 选定本机模拟器 UDID
+        id: device
+        run: |
+          node -e '
+            const fs = require("fs");
+            const report = JSON.parse(fs.readFileSync(process.env.OUT, "utf8"));
+            const picked = report.chosen[process.env.KIND];
+            if (!picked) { console.error("没找到 " + process.env.KIND + " 模拟器"); process.exit(1); }
+            console.log(`选定：${picked.name} (${picked.runtime}) ${picked.udid}`);
+            fs.appendFileSync(process.env.GITHUB_ENV, `SIM_UDID=${picked.udid}\nSIM_NAME=${picked.name}\n`);
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `**${process.env.KIND}**：${picked.name} / ${picked.runtime} / \`${picked.udid}\`\n`);
+          '
+        env:
+          OUT: ${{ env.EVIDENCE_DIR }}/sim-devices-${{ matrix.label }}.json
+          KIND: ${{ matrix.kind }}
+
+      - name: 构建 Debug 模拟器包
+        run: |
+          xcodebuild build \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "platform=iOS Simulator,id=${SIM_UDID}" \
+            -derivedDataPath ios/App/build \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee "$EVIDENCE_DIR/build-${{ matrix.label }}.log" | tail -40
+
+      - name: 冒烟启动并截图
+        run: |
+          node scripts/ios-smoke.mjs \
+            --udid "$SIM_UDID" \
+            --label ${{ matrix.label }} \
+            --app ios/App/build/Debug-iphonesimulator/App.app \
+            --out "$EVIDENCE_DIR"
+
+      - name: 跑四项播放操作 XCUITest
+        env:
+          FOLIA_EVIDENCE_DIR: ${{ github.workspace }}/docs/handoff/ios-sim
+          FOLIA_ORIENT: ${{ matrix.orientation }}
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=${SIM_UDID}" \
+            -derivedDataPath ios/App/build \
+            -resultBundlePath "$EVIDENCE_DIR/test-${{ matrix.label }}.xcresult" \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee "$EVIDENCE_DIR/test-${{ matrix.label }}.log" | tail -60
+
+      - name: 失败时也保留截图
+        if: always()
+        run: |
+          xcrun simctl io "$SIM_UDID" screenshot "$EVIDENCE_DIR/fallback-${{ matrix.label }}.png" || true
+          xcrun simctl shutdown "$SIM_UDID" || true
+
+      - name: 上传证据
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-sim-${{ matrix.label }}
+          path: docs/handoff/ios-sim/
+          if-no-files-found: warn
+

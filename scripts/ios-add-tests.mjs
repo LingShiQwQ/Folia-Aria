@@ -1,0 +1,362 @@
+// 给 Capacitor 生成的 Xcode 工程加入 AppTests（XCUITest）目标，并写出共享 scheme。
+// 可重复运行：cap add ios 重新生成模板后，再跑一次即可。
+// 用法: node scripts/ios-add-tests.mjs
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const projDir = path.join(repo, 'ios', 'App', 'App.xcodeproj');
+const pbxPath = path.join(projDir, 'project.pbxproj');
+const schemeDir = path.join(projDir, 'xcshareddata', 'xcschemes');
+const testsDir = path.join(repo, 'ios', 'App', 'AppTests');
+
+const APP_TARGET = '504EC3031FED79650016851F';
+const APP_PROJECT = '504EC2FC1FED79650016851F';
+
+const T = {
+    testsTarget: 'FA1100000000000000000001',
+    testsProduct: 'FA1100000000000000000002',
+    testsGroup: 'FA1100000000000000000003',
+    testsSources: 'FA1100000000000000000004',
+    testsFramework: 'FA1100000000000000000005',
+    testsResources: 'FA1100000000000000000006',
+    testFileRef: 'FA1100000000000000000007',
+    testBuildFile: 'FA1100000000000000000008',
+    configList: 'FA1100000000000000000009',
+    debugConfig: 'FA110000000000000000000A',
+    releaseConfig: 'FA110000000000000000000B',
+    dependency: 'FA110000000000000000000C',
+    proxy: 'FA110000000000000000000D',
+};
+
+if (!fs.existsSync(pbxPath)) {
+    console.error(`[error] 找不到 ${pbxPath}，先执行 npx cap add ios`);
+    process.exit(1);
+}
+
+fs.mkdirSync(testsDir, { recursive: true });
+fs.writeFileSync(path.join(testsDir, 'PlaybackLyricTests.swift'), swiftTest(), 'utf8');
+
+let pbx = fs.readFileSync(pbxPath, 'utf8');
+if (pbx.includes(T.testsTarget)) {
+    console.log('[info] AppTests 目标已存在，跳过工程改写');
+} else {
+    pbx = after(pbx, '/* Begin PBXBuildFile section */', `\n\t\t${T.testBuildFile} /* PlaybackLyricTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ${T.testFileRef} /* PlaybackLyricTests.swift */; };`);
+    pbx = after(pbx, '/* Begin PBXFileReference section */', `\n\t\t${T.testsProduct} /* AppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };\n\t\t${T.testFileRef} /* PlaybackLyricTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackLyricTests.swift; sourceTree = "<group>"; };`);
+    pbx = after(pbx, '/* Begin PBXFrameworksBuildPhase section */', `\n\t\t${T.testsFramework} /* Frameworks */ = {\n\t\t\tisa = PBXFrameworksBuildPhase;\n\t\t\tbuildActionMask = 2147483647;\n\t\t\tfiles = (\n\t\t\t);\n\t\t\trunOnlyForDeploymentPostprocessing = 0;\n\t\t};`);
+    pbx = after(pbx, '/* Begin PBXGroup section */', `\n\t\t${T.testsGroup} /* AppTests */ = {\n\t\t\tisa = PBXGroup;\n\t\t\tchildren = (\n\t\t\t\t${T.testFileRef} /* PlaybackLyricTests.swift */,\n\t\t\t);\n\t\t\tpath = AppTests;\n\t\t\tsourceTree = "<group>";\n\t\t};`);
+    pbx = after(pbx, '\t\t\t\t504EC3061FED79650016851F /* App */,', `\n\t\t\t\t${T.testsGroup} /* AppTests */,`);
+    pbx = after(pbx, '\t\t\t\t504EC3041FED79650016851F /* App.app */,', `\n\t\t\t\t${T.testsProduct} /* AppTests.xctest */,`);
+    pbx = after(pbx, '/* Begin PBXNativeTarget section */', `\n\t\t${T.testsTarget} /* AppTests */ = {\n\t\t\tisa = PBXNativeTarget;\n\t\t\tbuildConfigurationList = ${T.configList} /* Build configuration list for PBXNativeTarget "AppTests" */;\n\t\t\tbuildPhases = (\n\t\t\t\t${T.testsSources} /* Sources */,\n\t\t\t\t${T.testsFramework} /* Frameworks */,\n\t\t\t\t${T.testsResources} /* Resources */,\n\t\t\t);\n\t\t\tbuildRules = (\n\t\t\t);\n\t\t\tdependencies = (\n\t\t\t\t${T.dependency} /* PBXTargetDependency */,\n\t\t\t);\n\t\t\tname = AppTests;\n\t\t\tproductName = AppTests;\n\t\t\tproductReference = ${T.testsProduct} /* AppTests.xctest */;\n\t\t\tproductType = "com.apple.product-type.bundle.ui-testing";\n\t\t};`);
+    pbx = after(pbx, '\t\t\t\tTargetAttributes = {', `\n\t\t\t\t\t${T.testsTarget} = {\n\t\t\t\t\t\tCreatedOnToolsVersion = 15.4;\n\t\t\t\t\t\tTestTargetID = ${APP_TARGET};\n\t\t\t\t\t};`);
+    pbx = after(pbx, '\t\t\t\t504EC3031FED79650016851F /* App */,', `\n\t\t\t\t${T.testsTarget} /* AppTests */,`);
+    pbx = after(pbx, '/* End PBXResourcesBuildPhase section */', `\n\n/* Begin PBXContainerItemProxy section */\n\t\t${T.proxy} /* PBXContainerItemProxy */ = {\n\t\t\tisa = PBXContainerItemProxy;\n\t\t\tcontainerPortal = ${APP_PROJECT} /* Project object */;\n\t\t\tproxyType = 1;\n\t\t\tremoteGlobalIDString = ${APP_TARGET};\n\t\t\tremoteInfo = App;\n\t\t};\n/* End PBXContainerItemProxy section */\n\n/* Begin PBXTargetDependency section */\n\t\t${T.dependency} /* PBXTargetDependency */ = {\n\t\t\tisa = PBXTargetDependency;\n\t\t\ttarget = ${APP_TARGET} /* App */;\n\t\t\ttargetProxy = ${T.proxy} /* PBXContainerItemProxy */;\n\t\t};\n/* End PBXTargetDependency section */`);
+    pbx = after(pbx, '/* Begin PBXSourcesBuildPhase section */', `\n\t\t${T.testsSources} /* Sources */ = {\n\t\t\tisa = PBXSourcesBuildPhase;\n\t\t\tbuildActionMask = 2147483647;\n\t\t\tfiles = (\n\t\t\t\t${T.testBuildFile} /* PlaybackLyricTests.swift in Sources */,\n\t\t\t);\n\t\t\trunOnlyForDeploymentPostprocessing = 0;\n\t\t};`);
+    pbx = after(pbx, '/* Begin PBXResourcesBuildPhase section */', `\n\t\t${T.testsResources} /* Resources */ = {\n\t\t\tisa = PBXResourcesBuildPhase;\n\t\t\tbuildActionMask = 2147483647;\n\t\t\tfiles = (\n\t\t\t);\n\t\t\trunOnlyForDeploymentPostprocessing = 0;\n\t\t};`);
+    pbx = after(pbx, '/* Begin XCBuildConfiguration section */', `\n\t\t${T.debugConfig} /* Debug */ = ${cfg('Debug')}\n\t\t${T.releaseConfig} /* Release */ = ${cfg('Release')}`);
+    pbx = after(pbx, '/* Begin XCConfigurationList section */', `\n\t\t${T.configList} /* Build configuration list for PBXNativeTarget "AppTests" */ = {\n\t\t\tisa = XCConfigurationList;\n\t\t\tbuildConfigurations = (\n\t\t\t\t${T.debugConfig} /* Debug */,\n\t\t\t\t${T.releaseConfig} /* Release */,\n\t\t\t);\n\t\t\tdefaultConfigurationIsVisible = 0;\n\t\t\tdefaultConfigurationName = Release;\n\t\t};`);
+    fs.writeFileSync(pbxPath, pbx, 'utf8');
+    console.log(`[ok] 已写入 AppTests 目标: ${pbxPath}`);
+}
+
+fs.mkdirSync(schemeDir, { recursive: true });
+fs.writeFileSync(path.join(schemeDir, 'App.xcscheme'), scheme(), 'utf8');
+console.log(`[ok] 共享 scheme: ${path.join(schemeDir, 'App.xcscheme')}`);
+
+validate(fs.readFileSync(pbxPath, 'utf8'));
+
+function cfg(name) {
+    return `{
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Manual;
+				CODE_SIGN_IDENTITY = "-";
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				PRODUCT_BUNDLE_IDENTIFIER = top.izuna.folia.ios.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = App;
+			};
+			name = ${name};
+		};`;
+}
+
+function after(text, anchor, addition) {
+    const at = text.indexOf(anchor);
+    if (at === -1) throw new Error(`pbxproj 里找不到锚点: ${JSON.stringify(anchor.slice(0, 60))}`);
+    const end = at + anchor.length;
+    if (text.slice(end, end + addition.length) === addition) return text;
+    return text.slice(0, end) + addition + text.slice(end);
+}
+
+function validate(text) {
+    // 粗粒度自检：括号配平、对象 id 唯一、被引用的 id 都存在。
+    let depth = 0;
+    for (const ch of text) {
+        if (ch === '{') depth += 1;
+        else if (ch === '}') depth -= 1;
+        if (depth < 0) throw new Error('pbxproj 括号不配平');
+    }
+    if (depth !== 0) throw new Error('pbxproj 括号不配平');
+    const objRe = /^\t\t([0-9A-F]{24})(?: \/\*[^*]*\*\/)? = \{/gm;
+    const defined = new Set();
+    const listed = [];
+    for (const m of text.matchAll(objRe)) {
+        defined.add(m[1]);
+        listed.push(m[1]);
+    }
+    if (new Set(listed).size !== listed.length) throw new Error('pbxproj 存在重复对象 id');
+    const refs = new Set();
+    for (const m of text.matchAll(/(?:fileRef|target|targetProxy|package|productRef|remoteGlobalIDString|containerPortal|buildConfigurationList|mainGroup|productRefGroup) = ([0-9A-F]{24})/g)) refs.add(m[1]);
+    for (const m of text.matchAll(/isa = PBXNativeTarget;[\s\S]*?buildPhases = \(([\s\S]*?)\);/g)) {
+        for (const r of m[1].matchAll(/([0-9A-F]{24})/g)) refs.add(r[1]);
+    }
+    for (const m of text.matchAll(/isa = XCConfigurationList;[\s\S]*?buildConfigurations = \(([\s\S]*?)\);/g)) {
+        for (const r of m[1].matchAll(/([0-9A-F]{24})/g)) refs.add(r[1]);
+    }
+    const missing = [...refs].filter((id) => !defined.has(id));
+    if (missing.length) throw new Error(`pbxproj 引用了未定义的对象: ${missing.join(', ')}`);
+    console.log(`[ok] pbxproj 自检通过（定义 ${defined.size} 个对象，引用 ${refs.size} 个）`);
+}
+
+function swiftTest() {
+    return `import XCTest
+
+/// 第三步验收：在模拟器里跑 HANDOFF 第二步的四项操作（1 倍速、偏移 0 ms）。
+/// 调试台把 id 和 aria-label 写成同一个名字，XCUITest 可按 identifier 或 label 命中。
+final class PlaybackLyricTests: XCTestCase {
+
+    private let app = XCUIApplication()
+    private var evidence: [[String: String]] = []
+
+    override func setUp() {
+        super.setUp()
+        continueAfterFailure = false
+        app.launch()
+    }
+
+    override func tearDown() {
+        writeEvidence()
+        app.terminate()
+        super.tearDown()
+    }
+
+    func testFourPlaybackOperationsSyncLyrics() throws {
+        let orientation = ProcessInfo.processInfo.environment["FOLIA_ORIENT"] ?? "portrait"
+        XCUIDevice.shared.orientation = orientation == "landscape" ? .landscapeLeft : .portrait
+
+        // 调试台出现即说明包内 Web 资产已加载、启动弹窗已被跳过。
+        XCTAssertTrue(element("debug-play").waitForExistence(timeout: 90),
+                      "90 秒内没有出现「播放测试曲」，说明 Web 包未加载或被弹窗挡住")
+        element("debug-play").tap()
+
+        // 操作 1：顺播，在 2 / 10 / 18 秒读当前歌词行
+        try waitForTime(2.0)
+        record("顺播到2秒", 2.0)
+        try waitForTime(10.0)
+        record("顺播到10秒", 10.0)
+        try waitForTime(18.0)
+        record("顺播到18秒", 18.0)
+
+        // 操作 2：拖到 10 秒暂停，停 5 秒，状态应完全不变
+        element("debug-seek-10").tap()
+        try waitForTime(10.0)
+        element("debug-pause").tap()
+        let pausedState = stateText()
+        record("10秒暂停", 10.0)
+        Thread.sleep(forTimeInterval: 5.0)
+        XCTAssertEqual(stateText(), pausedState, "暂停 5 秒后播放状态发生了变化")
+        record("暂停5秒后", 10.0)
+
+        // 操作 3：恢复并拖到 18 秒
+        element("debug-resume").tap()
+        element("debug-seek-18").tap()
+        try waitForTime(18.0)
+        record("恢复后拖到18秒", 18.0)
+
+        // 操作 4：拖回 2 秒
+        element("debug-seek-2").tap()
+        try waitForTime(2.0)
+        record("拖回2秒", 2.0)
+
+        screenshot(named: "stage-\\(orientation)")
+
+        let verdict = value(of: element("debug-result"))
+        XCTAssertTrue(verdict.contains("PASS"), "调试台结论不含 PASS: \\(verdict)")
+    }
+
+    // MARK: - 调试台读取
+
+    private func element(_ name: String) -> XCUIElement {
+        let any = app.descendants(matching: .any)
+        let byId = any.matching(identifier: name)
+        if byId.count > 0 { return byId.elementBoundByIndex(0) }
+        return any.matching(NSPredicate(format: "label == %@", name)).elementBoundByIndex(0)
+    }
+
+    private func stateText() -> String { value(of: element("debug-state")) }
+
+    private func value(of el: XCUIElement) -> String {
+        let label = el.label
+        if !label.isEmpty { return label }
+        return (el.value as? String) ?? ""
+    }
+
+    private func waitForTime(_ seconds: Double) throws {
+        let deadline = Date().addingTimeInterval(25)
+        while Date() < deadline {
+            let text = stateText()
+            if let t = parseTime(text), abs(t - seconds) < 0.6 { return }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        throw NSError(domain: "folia", code: 2,
+                      userInfo: [NSLocalizedDescriptionKey: "等待 \\(seconds)s 超时，当前状态: \\(stateText())"])
+    }
+
+    private func parseTime(_ text: String) -> Double? {
+        guard let range = text.range(of: "t=") else { return nil }
+        let tail = text[range.upperBound...].prefix(while: { $0 != " " && $0 != "|" && $0 != "," })
+        return Double(tail)
+    }
+
+    // MARK: - 证据
+
+    private func record(_ op: String, _ checkpoint: Double) {
+        evidence.append(["op": op, "checkpoint": String(checkpoint), "state": stateText(),
+                         "line": value(of: element("debug-line"))])
+    }
+
+    private func evidenceDir() -> String? {
+        let dir = ProcessInfo.processInfo.environment["FOLIA_EVIDENCE_DIR"] ?? ""
+        return dir.isEmpty ? nil : dir
+    }
+
+    private func writeEvidence() {
+        guard let dir = evidenceDir() else { return }
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let payload: [String: Any] = [
+            "device": UIDevice.current.name,
+            "orientation": ProcessInfo.processInfo.environment["FOLIA_ORIENT"] ?? "portrait",
+            "records": evidence,
+            "final": value(of: element("debug-result")),
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted]) {
+            try? data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("ops.json"))
+        }
+    }
+
+    private func screenshot(named name: String) {
+        guard let dir = evidenceDir() else { return }
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let shot = XCUIScreen.main.screenshot().representation
+        let url = URL(fileURLWithPath: dir).appendingPathComponent("\\(name).png")
+        try? shot.pngRepresentation.write(to: url)
+    }
+}
+`;
+}
+
+function scheme() {
+    return `<?xml version="1.0" encoding="UTF-8"?>
+<Scheme
+   LastUpgradeVersion = "1540"
+   version = "1.3">
+   <BuildAction
+      parallelizeBuildables = "YES"
+      buildImplicitDependencies = "YES">
+      <BuildActionEntries>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "${APP_TARGET}"
+               BuildableName = "App.app"
+               BlueprintName = "App"
+               ReferencedContainer = "container:App.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+      </BuildActionEntries>
+   </BuildAction>
+   <TestAction
+      buildConfiguration = "Debug"
+      selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
+      selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
+      shouldUseLaunchSchemeArgsEnv = "YES">
+      <Testables>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "${T.testsTarget}"
+               BuildableName = "AppTests.xctest"
+               BlueprintName = "AppTests"
+               ReferencedContainer = "container:App.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+      </Testables>
+      <MacroExpansion>
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "${APP_TARGET}"
+            BuildableName = "App.app"
+            BlueprintName = "App"
+            ReferencedContainer = "container:App.xcodeproj">
+         </BuildableReference>
+      </MacroExpansion>
+   </TestAction>
+   <LaunchAction
+      buildConfiguration = "Debug"
+      selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
+      selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
+      launchStyle = "0"
+      useCustomWorkingDirectory = "NO"
+      ignoresPersistentStateOnLaunch = "NO"
+      debugDocumentVersioning = "YES"
+      debugServiceExtension = "internal"
+      allowLocationSimulation = "YES">
+      <BuildableProductRunnable
+         runnableDebuggingMode = "0">
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "${APP_TARGET}"
+            BuildableName = "App.app"
+            BlueprintName = "App"
+            ReferencedContainer = "container:App.xcodeproj">
+         </BuildableReference>
+      </BuildableProductRunnable>
+   </LaunchAction>
+   <ProfileAction
+      buildConfiguration = "Release"
+      shouldUseLaunchSchemeArgsEnv = "YES"
+      savedToolIdentifier = ""
+      useCustomWorkingDirectory = "NO"
+      debugDocumentVersioning = "YES">
+      <BuildableProductRunnable
+         runnableDebuggingMode = "0">
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "${APP_TARGET}"
+            BuildableName = "App.app"
+            BlueprintName = "App"
+            ReferencedContainer = "container:App.xcodeproj">
+         </BuildableReference>
+      </BuildableProductRunnable>
+   </ProfileAction>
+   <AnalyzeAction
+      buildConfiguration = "Debug">
+   </AnalyzeAction>
+   <ArchiveAction
+      buildConfiguration = "Release"
+      revealArchiveInOrganizer = "YES">
+   </ArchiveAction>
+</Scheme>
+`;
+}
