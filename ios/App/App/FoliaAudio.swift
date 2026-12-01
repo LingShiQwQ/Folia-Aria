@@ -33,7 +33,7 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     private var commandsInstalled = false
     private var interruptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
-    /// `AVAudioSession` 不公开 `isActive`，自己记一份激活状态，另用 `isCanPlayOrRecord` 做旁证。
+    /// `AVAudioSession` 不公开 `isActive`，自己记一份激活状态。
     private var sessionActive = false
     private var lastInterruption = "none"
     private var lastNowPlaying: [String: Any] = [:]
@@ -121,7 +121,6 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         var payload: [String: Any] = [
             "category": session.category.rawValue,
             "active": sessionActive,
-            "canPlayOrRecord": session.isCanPlayOrRecord,
             "sampleRate": session.sampleRate,
             "commandsInstalled": commandsInstalled,
             "interrupted": lastInterruption,
