@@ -88,7 +88,7 @@ jobs:
           if-no-files-found: warn
   device-upstream:
     needs: scan-tests
-    if: (github.event_name != 'workflow_dispatch' || inputs.layout == 'upstream') && (needs.scan-tests.result == 'success' || needs.scan-tests.result == 'skipped')
+    if: always() && (github.event_name != 'workflow_dispatch' || inputs.layout == 'upstream') && (needs.scan-tests.result == 'success' || needs.scan-tests.result == 'skipped')
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -110,7 +110,7 @@ jobs:
           if-no-files-found: error
   device-sonnet:
     needs: scan-tests
-    if: (github.event_name != 'workflow_dispatch' || inputs.layout == 'sonnet') && (needs.scan-tests.result == 'success' || needs.scan-tests.result == 'skipped')
+    if: always() && (github.event_name != 'workflow_dispatch' || inputs.layout == 'sonnet') && (needs.scan-tests.result == 'success' || needs.scan-tests.result == 'skipped')
     runs-on: macos-15
     timeout-minutes: 60
     env:

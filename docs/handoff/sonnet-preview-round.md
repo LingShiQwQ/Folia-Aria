@@ -44,6 +44,8 @@
 - 只有文档的那次推送（运行 46742640628，run 序号 14，head `25165f9`）没出包：`scan-tests` 排队 15 分钟（20:52:50 → 21:07:52）被 GitHub 判 `cancelled`，`steps=0`、日志 blob 返回 `BlobNotFound`，也就是根本没拿到 runner，不是代码问题；两个出包 job 因此 `skipped`。用 `rerun-failed-jobs` 重跑又被取消一次（同样 `steps=0`），原因看起来是这个账号同一时刻只有一个 macOS runner 可用——同时并发的运行 46746034083 占着它，排队超过 15 分钟就被取消。结论：macOS job 别并发，一次只发一个 run。
 - 同一时间手动 `workflow_dispatch`（运行 46746034083，只选 `layout=upstream`）跑绿了：`scan-tests` success（21:11:17 → 21:20:46）、`device-upstream` success（→ 21:24:12，工件 `Folia-device-IPA`），说明 HEAD `25165f9` 的代码与扫描单测都是好的，只是这一版按输入只出旧布局包（构建号 15），不与任何预览包同号，先别把它和 13／14 号包混着装。
 - 交付仍以 run 13 的两个 13 号包为准（HEAD 代码与其一致）；下一次推送（文档改动）会出同号的一对新包，构建号取该次 run 序号，装新的即可。
+- 运行 46749313976（run 序号 16，head `f24784f`）：`scan-tests` success（21:29:00 → 21:37:25，工件 `ios-scan-tests`），但两个出包 job 从 21:37:25 起排队 15 分钟同样被判 `cancelled`（`steps=0`，无日志）。当时仓库里只有这一个 run，所以那是 GitHub macOS runner 池本身排队，不是我们的并发问题；结论是出包这步得重试，代码验证靠已经跑绿的 `scan-tests`。
+- 手动触发还有两个坑（运行 46753838603 / 46754010319 三个 job 全 `skipped` 就是踩了第二个）：一是 API dispatch 的 `inputs` 值必须全是字符串（布尔会被忽略）；二是两个出包 job 的 `if` 必须带 `always()`——没有它，只要 `scan-tests` 被跳过，依赖它的 job 也一起被跳过，跟 `needs.scan-tests.result == 'skipped'` 无关。已在 `device-ipa.yml` 补回 `always()`，之后可以 `scan_tests=false` 只编一个布局并用 `build_number` 把两包钉成同一个构建号。
 
 ## 仍需真机确认（负责人）
 
