@@ -1,5 +1,5 @@
 {
-  "builtAt": "2026-12-01T18:12:02.590Z",
+  "builtAt": "2026-12-01T18:35:27.591Z",
   "upstreamSha": "a82d000d077e4731427bff895db5dc6b3c3c8c7b",
   "upstreamDirty": [
     "M index.html",
@@ -29,7 +29,7 @@
   },
   "sonnetRef": "7bc025c19827cf8f8683cb6ec27b56c8b5639a47",
   "webFiles": 1905,
-  "webBytes": 30090193,
+  "webBytes": 30090269,
   "entry": "index.html",
   "fixture": [
     "debug/m2-sync.wav",

@@ -84,10 +84,10 @@ html[data-folia-ios-layout='sonnet'] .lattice-tools {
     --wall-tools-top-reserve: calc(48px + var(--folia-ios-top));
 }
 
-/* 矮屏与窄屏共用的紧凑档：竖屏 iPhone、横屏 iPhone、Split View 都落在这一档，
-   iPad 宽屏保持上游正常密度。 */
-@media (max-width: 820px), (max-height: 520px) {
-    /* 5. 侧切面板（专辑 / 目录 / 艺人）：封面压扁，面板自己是唯一滚动区，
+/* 窄屏档（竖屏 iPhone、Split View / Slide Over）：面板收进安全区并自己滚动，
+   字号与封面高度保持上游密度。 */
+@media (max-width: 700px) {
+    /* 5. 侧切面板（专辑 / 目录 / 艺人）：面板自己是唯一滚动区，
        底部留出可见胶囊的位置（上游 bottom 已按胶囊高度算好）。 */
     html[data-folia-ios-layout='sonnet'] [data-folia-cut-in-panel='true'] {
         top: var(--folia-ios-top) !important;
@@ -99,12 +99,6 @@ html[data-folia-ios-layout='sonnet'] .lattice-tools {
         -webkit-overflow-scrolling: touch;
     }
 
-    html[data-folia-ios-layout='sonnet'] [data-folia-cut-in-cover='true'] {
-        height: 64px;
-        aspect-ratio: auto !important;
-        margin-bottom: 10px !important;
-    }
-
     /* 内层滚动区放开：滚动交给面板本身，两层滚动在 iOS 上会互相抢手势。 */
     html[data-folia-ios-layout='sonnet'] [data-folia-cut-in-scroll='true'] {
         flex: none !important;
@@ -114,6 +108,19 @@ html[data-folia-ios-layout='sonnet'] .lattice-tools {
 
     html[data-folia-ios-layout='sonnet'] [data-folia-cut-in-actions='true'] {
         flex: none !important;
+    }
+}
+
+/* 矮屏档（横屏 iPhone、横屏 Split View）：压封面高度、收紧字号与留白，
+   保证面板最后一项和底部按钮都在可视区里。 */
+@media (max-height: 520px) {
+    html[data-folia-ios-layout='sonnet'] [data-folia-cut-in-cover='true'] {
+        height: 64px;
+        aspect-ratio: auto !important;
+        margin-bottom: 10px !important;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-folia-cut-in-actions='true'] {
         padding-top: 8px;
     }
 
