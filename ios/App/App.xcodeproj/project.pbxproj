@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		FA1200000000000000000004 /* FoliaBridgeViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1200000000000000000003 /* FoliaBridgeViewController.swift */; };
+		FA1200000000000000000002 /* FoliaLocal.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1200000000000000000001 /* FoliaLocal.swift */; };
 		FA1100000000000000000008 /* PlaybackLyricTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1100000000000000000007 /* PlaybackLyricTests.swift */; };
 		2FAD9763203C412B000D30F8 /* config.xml in Resources */ = {isa = PBXBuildFile; fileRef = 2FAD9762203C412B000D30F8 /* config.xml */; };
 		4D22ABE92AF431CB00220026 /* CapApp-SPM in Frameworks */ = {isa = PBXBuildFile; productRef = 4D22ABE82AF431CB00220026 /* CapApp-SPM */; };
@@ -21,6 +23,8 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		FA1200000000000000000003 /* FoliaBridgeViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoliaBridgeViewController.swift; sourceTree = "<group>"; };
+		FA1200000000000000000001 /* FoliaLocal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoliaLocal.swift; sourceTree = "<group>"; };
 		FA1100000000000000000002 /* AppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		FA1100000000000000000007 /* PlaybackLyricTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackLyricTests.swift; sourceTree = "<group>"; };
 		2FAD9762203C412B000D30F8 /* config.xml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = config.xml; sourceTree = "<group>"; };
@@ -84,6 +88,8 @@
 		504EC3061FED79650016851F /* App */ = {
 			isa = PBXGroup;
 			children = (
+				FA1200000000000000000003 /* FoliaBridgeViewController.swift */,
+				FA1200000000000000000001 /* FoliaLocal.swift */,
 				9575E846302683BC004C1ED7 /* CapacitorView.swift */,
 				9575E844302683A6004C1ED7 /* App.swift */,
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
@@ -234,6 +240,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FA1200000000000000000004 /* FoliaBridgeViewController.swift in Sources */,
+				FA1200000000000000000002 /* FoliaLocal.swift in Sources */,
 				9575E845302683A8004C1ED7 /* App.swift in Sources */,
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				9575E847302683C1004C1ED7 /* CapacitorView.swift in Sources */,

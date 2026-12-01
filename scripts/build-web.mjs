@@ -75,6 +75,240 @@ fs.writeFileSync(
 );
 console.log(`  src/debug/fixtureData.ts ✓（wav base64 ${fixtureWavB64.length} 字符）`);
 
+// 第四步：iOS 原生分支。把 overlay/iosLocalMusic.ts 放进上游 src/services/，
+// 再给 types.ts 和 localMusicService.ts 打上标记化的补丁块（可重复运行：每次先摘掉旧的
+// folia-ios-native 块再插入，所以改这里的补丁内容不会被上一次构建污染）。
+step('2b/6 写入 iOS 原生分支补丁');
+fs.copyFileSync(path.join(REPO, 'overlay', 'iosLocalMusic.ts'), path.join(REF, 'src', 'services', 'iosLocalMusic.ts'));
+const IOS_MARKER = 'folia-ios-native';
+
+function stripIosBlocks(content) {
+    let out = content;
+    for (;;) {
+        const begin = out.indexOf(`// ${IOS_MARKER}:begin`);
+        if (begin < 0) return out;
+        const endText = `// ${IOS_MARKER}:end`;
+        const end = out.indexOf(endText, begin);
+        if (end < 0) throw new Error(`${IOS_MARKER}:begin 没有配对的 :end`);
+        out = out.slice(0, begin) + out.slice(end + endText.length + 1);
+    }
+}
+
+// edits: [{ anchor: 唯一整行, addition: 多行文本（自带 begin/end 标记）, position: 'after'|'before' }]
+function applyIosEdits(relFile, edits) {
+    const file = path.join(REF, relFile);
+    if (!fs.existsSync(file)) throw new Error(`找不到 ${file}`);
+    const original = fs.readFileSync(file, 'utf8');
+    let lines = stripIosBlocks(original).split('\n');
+    const report = [];
+    for (const edit of edits) {
+        const hits = lines.map((l, i) => (l.trimEnd() === edit.anchor.trimEnd() ? i : -1)).filter((i) => i >= 0);
+        if (hits.length !== 1) {
+            throw new Error(`${relFile} 里锚点命中 ${hits.length} 次（需要恰好 1 次）: ${JSON.stringify(edit.anchor.slice(0, 80))}`);
+        }
+        const at = edit.position === 'before' ? hits[0] : hits[0] + 1;
+        lines = [...lines.slice(0, at), ...edit.addition, ...lines.slice(at)];
+        report.push(`  ${relFile} :${hits[0] + 1} ${edit.position === 'before' ? '之前' : '之后'} ← ${edit.addition[1] ?? edit.addition[0]}`);
+    }
+    fs.writeFileSync(file, lines.join('\n'), 'utf8');
+    for (const line of report) console.log(line);
+}
+
+const TYPES_EDITS = [
+    {
+        anchor: '  folderName?: string; // Name of the folder if imported via folder import',
+        position: 'after',
+        addition: [
+            '  // folia-ios-native:begin iOS 沙盒引用（不是 URL：URL 不跨启动稳定）',
+            '  nativeAudioRef?: string; // Documents/FoliaLibrary 里的音频文件名',
+            '  nativeLyricRef?: string; // 同一目录里的歌词文件名',
+            '  // folia-ios-native:end',
+        ],
+    },
+];
+
+const SERVICE_EDITS = [
+    {
+        anchor: "import { LocalSong, LyricData, LocalLibrarySnapshot, LocalLibrarySnapshotFile, LocalLibrarySnapshotNode, type SongResult } from '../types';",
+        position: 'after',
+        addition: [
+            '// folia-ios-native:begin iOS 本地导入依赖',
+            "import { isIosNativeRuntime, pickNativeAudio, importNativeFixture, buildNativeSong, nativeLyricText, nativeAudioUrlForRef, nativeFileForRef, removeNativeTrack, noteNativeStep } from './iosLocalMusic';",
+            "import { putLocalSongs, readLocalSong, readLocalSongs } from './repositories/localSongRepository';",
+            '// folia-ios-native:end',
+        ],
+    },
+    {
+        anchor: 'export async function importFolder(expectedRootName?: string): Promise<LocalSong[]> {',
+        position: 'before',
+        addition: [
+            '// folia-ios-native:begin iOS 导入与取回（系统文件选择器 + 沙盒副本 + Blob URL 喂 <audio>）',
+            '/** 把原生选择器（或构建产物里的测试曲）复制进来的曲目写成 LocalSong 并存库。 */',
+            'export async function importIosNativeLibrary(source: \'picker\' | \'fixture\' = \'picker\'): Promise<LocalSong[]> {',
+            '    const result = source === \'fixture\' ? await importNativeFixture() : await pickNativeAudio();',
+            '    if (result.cancelled) {',
+            '        noteNativeStep(`${source}:用户在文件选择器里取消了`);',
+            '        return [];',
+            '    }',
+            '    if (result.tracks.length === 0) {',
+            '        noteNativeStep(`${source}:没拿到可导入的音频`);',
+            '        return [];',
+            '    }',
+            '    const existing = await readLocalSongs();',
+            '    const known = new Set(existing.map((song) => song.nativeAudioRef).filter(Boolean));',
+            '    const songs: LocalSong[] = [];',
+            '    for (const track of result.tracks) {',
+            '        if (known.has(track.ref)) {',
+            '            noteNativeStep(`${source}:跳过已导入的 ${track.fileName}`);',
+            '            continue;',
+            '        }',
+            '        const song = buildNativeSong(track, extractMetadataFromFilename(track.fileName));',
+            '        if (track.lyricRef) {',
+            '            const lyric = await nativeLyricText(track.lyricRef);',
+            '            if (lyric) {',
+            '                song.hasLocalLyrics = true;',
+            '                song.localLyricsContent = lyric;',
+            '                song.localLyricsOrigin = \'sidecar\';',
+            '                noteNativeStep(`${source}:歌词 ${track.fileName} ${lyric.length} 字符`);',
+            '            }',
+            '        }',
+            '        songs.push(song);',
+            '    }',
+            '    if (songs.length > 0) {',
+            '        await putLocalSongs(songs);',
+            '        notifyLocalMusicUpdated();',
+            '    }',
+            '    noteNativeStep(`${source}:入库 ${songs.length} 首`);',
+            '    return songs;',
+            '}',
+            '',
+            'async function iosAudioUrlForSong(song: LocalSong): Promise<string | null> {',
+            '    if (!song.nativeAudioRef) return null;',
+            '    return nativeAudioUrlForRef(song.nativeAudioRef, song.mimeType);',
+            '}',
+            '',
+            'async function iosFileForSong(song: LocalSong): Promise<File | null> {',
+            '    if (!song.nativeAudioRef) return null;',
+            '    return nativeFileForRef(song.nativeAudioRef, song.fileName, song.mimeType);',
+            '}',
+            '// folia-ios-native:end',
+            '',
+        ],
+    },
+    {
+        anchor: 'export async function importFolder(expectedRootName?: string): Promise<LocalSong[]> {',
+        position: 'after',
+        addition: [
+            '    // folia-ios-native:begin iOS 没有 File System Access API，直接走系统文件选择器',
+            '    if (isIosNativeRuntime()) {',
+            '        return runLocalFolderMutation(() => importIosNativeLibrary(\'picker\'));',
+            '    }',
+            '    // folia-ios-native:end',
+        ],
+    },
+    {
+        anchor: 'export async function getAudioFromLocalSong(song: LocalSong): Promise<string | null> {',
+        position: 'after',
+        addition: [
+            '    // folia-ios-native:begin 原生曲目：沙盒字节 → Blob URL（浏览器分支不变）',
+            '    if (song.nativeAudioRef) {',
+            '        const url = await iosAudioUrlForSong(song);',
+            '        if (url) return url;',
+            '    }',
+            '    // folia-ios-native:end',
+        ],
+    },
+    {
+        anchor: 'export async function getFileFromLocalSong(song: LocalSong): Promise<File | null> {',
+        position: 'after',
+        addition: [
+            '    // folia-ios-native:begin 封面/内嵌歌词扫描需要 File，也从沙盒读',
+            '    if (song.nativeAudioRef) {',
+            '        return await iosFileForSong(song);',
+            '    }',
+            '    // folia-ios-native:end',
+        ],
+    },
+    {
+        anchor: 'export async function getLocalSongArrayBuffer(song: LocalSong): Promise<ArrayBuffer | null> {',
+        position: 'after',
+        addition: [
+            '    // folia-ios-native:begin 同上，ArrayBuffer 版',
+            '    if (song.nativeAudioRef) {',
+            '        const file = await iosFileForSong(song);',
+            '        if (file) return await file.arrayBuffer();',
+            '    }',
+            '    // folia-ios-native:end',
+        ],
+    },
+    {
+        anchor: 'export async function querySavedHandlePermission(handle: FileSystemDirectoryHandle, rootFolderName?: string): Promise<PermissionState | \'dead\'> {',
+        position: 'after',
+        addition: [
+            '    // folia-ios-native:begin iOS 没有句柄权限可问，沙盒副本永远可读',
+            '    if (isIosNativeRuntime()) return \'granted\';',
+            '    // folia-ios-native:end',
+        ],
+    },
+    {
+        anchor: 'export async function probeLocalRootAccess(): Promise<Array<{ rootFolderName: string; songCount: number; access: LocalRootAccess }>> {',
+        position: 'after',
+        addition: [
+            '    // folia-ios-native:begin iOS 不保存目录句柄，没有根目录可探',
+            '    if (isIosNativeRuntime()) return [];',
+            '    // folia-ios-native:end',
+        ],
+    },
+    {
+        anchor: 'export async function resyncFolder(folderName: string, options: LocalFolderRescanOptions = {}): Promise<LocalSong[] | null> {',
+        position: 'after',
+        addition: [
+            '    // folia-ios-native:begin iOS 的沙盒副本不是某个目录的镜像，重扫没有意义',
+            '    if (isIosNativeRuntime()) return null;',
+            '    // folia-ios-native:end',
+        ],
+    },
+    {
+        anchor: 'export async function reauthorizeLocalRoot(rootFolderName: string): Promise<LocalRootReauthorizeResult> {',
+        position: 'after',
+        addition: [
+            '    // folia-ios-native:begin iOS 没有目录句柄要重新授权，按「用户取消」返回最安全（不会误删曲目）',
+            '    if (isIosNativeRuntime()) return \'cancelled\';',
+            '    // folia-ios-native:end',
+        ],
+    },
+    {
+        anchor: 'export async function deleteLocalSong(id: string): Promise<void> {',
+        position: 'after',
+        addition: [
+            '    // folia-ios-native:begin 删掉沙盒里的副本，别留孤儿文件',
+            '    if (isIosNativeRuntime()) {',
+            '        const song = await readLocalSong(id);',
+            '        if (song?.nativeAudioRef) await removeNativeTrack(song.nativeAudioRef);',
+            '    }',
+            '    // folia-ios-native:end',
+        ],
+    },
+    {
+        anchor: 'export async function deleteSongsByIds(songIds: string[]): Promise<void> {',
+        position: 'after',
+        addition: [
+            '    // folia-ios-native:begin 批量删除同样清掉沙盒副本',
+            '    if (isIosNativeRuntime()) {',
+            '        for (const id of songIds) {',
+            '            const song = await readLocalSong(id);',
+            '            if (song?.nativeAudioRef) await removeNativeTrack(song.nativeAudioRef);',
+            '        }',
+            '    }',
+            '    // folia-ios-native:end',
+        ],
+    },
+];
+
+applyIosEdits('src/types.ts', TYPES_EDITS);
+applyIosEdits('src/services/localMusicService.ts', SERVICE_EDITS);
+console.log(`  src/services/iosLocalMusic.ts + 上游原生分支补丁 ✓`);
+
 // Windows 下 .cmd 垫片必须经 shell 启动，否则 spawnSync 报 EINVAL；macOS/Linux 没有 .cmd。
 const IS_WIN = process.platform === 'win32';
 const NPM = IS_WIN ? 'npm.cmd' : 'npm';
@@ -99,11 +333,12 @@ step('3/6 类型检查');
         code = error.status ?? 1;
     }
     const lines = out.split('\n').filter(Boolean);
-    const mine = lines.filter((l) => l.includes('foliaIosHarness'));
-    console.log(`  tsc 退出码 ${code}，共 ${lines.length} 行输出；调试台相关 ${mine.length} 行`);
+    const mine = lines.filter((l) => /foliaIosHarness|iosLocalMusic|folia-ios-native|localMusicService|types\.ts/.test(l));
+    console.log(`  tsc 退出码 ${code}，共 ${lines.length} 行输出；本次改动相关 ${mine.length} 行`);
     for (const l of mine.slice(0, 20)) console.log(`    ${l}`);
-    if (code !== 0 && mine.length === 0) console.log('    （基线本身有报错，与调试台无关，前 5 行：）');
+    if (code !== 0 && mine.length === 0) console.log('    （基线本身有报错，与本次改动无关，前 5 行：）');
     if (code !== 0 && mine.length === 0) for (const l of lines.slice(0, 5)) console.log(`    ${l}`);
+    if (mine.length > 0) throw new Error(`tsc 报在本次改动的文件上，见上面 ${mine.length} 行`);
 }
 
 step('4/6 构建（ELECTRON=true 让 base 变相对路径）');

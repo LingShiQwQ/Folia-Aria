@@ -12,6 +12,10 @@
 //   #debug-op-back18   拖到18秒 结果: 终段 t=18.03 | 未达成 … | 等待中
 //   #debug-op-back2    拖回2秒 结果: 起点 t=2.01 | 未达成 … | 等待中
 //   #debug-result      PASS | FAIL <原因>
+//   #debug-op-import     导入 结果: 1 首 m2-sync.wav 时长=24000ms 歌词=有 ref=<沙盒文件名>
+//   #debug-op-library    曲库 结果: 1 首 原生=1 沙盒文件=2 歌词=有
+//   #debug-op-importplay 导入曲播放 结果: 起点 t=2.03 显示=起点 src=blob:…
+// Windows 浏览器验收时加 `&mocknative=1`，用静态服务器当替身沙盒；真机上是 FoliaLocalPlugin。
 //
 // 它不重写歌词逻辑：灌进去之后，走的是上游自己的链路
 //   <audio> onPlay/onPlaying → motionSignals.currentTime → usePlaybackVisualizerBridge
@@ -29,9 +33,12 @@ import {
     usePlaybackStore,
 } from '../stores/usePlaybackStore';
 import { useAppViewStore } from '../stores/useAppViewStore';
-import { PlayerState, type LyricData, type SongResult } from '../types';
+import { PlayerState, type LocalSong, type LyricData, type SongResult } from '../types';
 import { parseLyricsByFormat } from '../utils/lyrics/parserCore';
 import { findLatestActiveLineIndex } from '../utils/appPlaybackHelpers';
+import { getAudioFromLocalSong, importIosNativeLibrary } from '../services/localMusicService';
+import { readLocalSongs } from '../services/repositories/localSongRepository';
+import { isIosNativeRuntime, listNativeLibrary, type FoliaPickResult } from '../services/iosLocalMusic';
 import { LRC_TEXT, WAV_BASE64 } from './fixtureData';
 
 const FIXTURE_AUDIO = '/debug/m2-sync.wav';
@@ -309,6 +316,9 @@ function mount(): void {
         ['debug-seek-2', '拖到2秒', () => seek(2)],
         ['debug-seek-10', '拖到10秒', () => seek(10)],
         ['debug-seek-18', '拖到18秒', () => seek(18)],
+        ['debug-import', '导入测试曲到曲库', () => { void importFixtureToLibrary(); }],
+        ['debug-library', '读曲库', () => { void readLibraryState(); }],
+        ['debug-import-play', '播放导入曲', () => { void playImportedSong(); }],
     ];
     for (const [name, label, onClick] of buttons) {
         const b = document.createElement('button');
@@ -343,6 +353,13 @@ function mount(): void {
         const row = document.createElement('div');
         row.id = OPS[key].readout;
         row.setAttribute('aria-label', placeholderText(key));
+        row.style.cssText = rowStyle;
+        readouts.appendChild(row);
+    }
+    for (const [name, placeholder] of Object.entries(IMPORT_PLACEHOLDERS)) {
+        const row = document.createElement('div');
+        row.id = IMPORT_READOUTS[name as keyof typeof IMPORT_READOUTS];
+        row.setAttribute('aria-label', placeholder);
         row.style.cssText = rowStyle;
         readouts.appendChild(row);
     }
@@ -414,6 +431,7 @@ function mount(): void {
                     retrySeek(activeOp, t);
                 }
             }
+            checkImportPlay(audio, t);
         }
         setReadout('debug-checkpoints', `检查点 结果: ${CHECKPOINTS.map((sec) => `${sec}秒=${debug.checkpoints[String(sec)] ?? '未命中'}`).join(' ')}`);
         line.textContent = `${appLineText()} / ${currentLineText(audio ? audio.currentTime : 0)}`;
@@ -428,8 +446,243 @@ function mount(): void {
     }, 200);
 }
 
+// ── 本地导入验收（HANDOFF「本地导入与曲库」）──────────────────────────
+// 额外三条读数（同样是持久 aria-label，Swift 按 `… 结果:` 定位）：
+//   #debug-import      导入 结果: 1 首 m2-sync.wav 时长=24000ms 歌词=有 ref=<沙盒文件名>
+//   #debug-library     曲库 结果: 1 首 原生=1 沙盒文件=2 歌词=有
+//   #debug-import-play 导入曲播放 结果: 起点 t=2.03 显示=起点 src=blob:... | 等待中（…） | 未达成 …
+// 导入走的是上游真实入口被打上的 iOS 分支：importFolder() → importIosNativeLibrary()，
+// 播放走 getAudioFromLocalSong()（原生曲目 → 沙盒字节 → Blob URL），歌词用曲库记录里的
+// localLyricsContent，不再经过调试台内置的 fixture。
+const IMPORT_IDS = { import: 'debug-import', library: 'debug-library', play: 'debug-import-play' };
+// 读数行单独一套 id：跟按钮 id 撞了的话 getElementById 会先命中按钮，文本就写到按钮上。
+const IMPORT_READOUTS = { import: 'debug-op-import', library: 'debug-op-library', play: 'debug-op-importplay' };
+const IMPORT_PLACEHOLDERS = {
+    import: '导入 结果: 等待中',
+    library: '曲库 结果: 等待中',
+    play: '导入曲播放 结果: 等待中',
+};
+let importedSongId = '';
+let importPlayArmed = false;
+let importPlaySrc = '';
+let importPlayRetryAt = 0;
+let importPlayRetries = 0;
+
+function songResultFromLocalSong(song: LocalSong, durationSec: number): SongResult {
+    const artistNames = song.importedMetadata?.artistNames ?? [];
+    return {
+        id: song.id,
+        name: song.importedMetadata?.title ?? song.title ?? song.fileName,
+        artists: artistNames.map((name, i) => ({ id: `${song.id}-artist-${i}`, name })),
+        album: { id: `${song.id}-album`, name: song.folderName ?? '本地导入' },
+        durationMs: Math.round(durationSec * 1000),
+    };
+}
+
+/** 点「导入测试曲到曲库」：走 importIosNativeLibrary('fixture')，把沙盒曲目写成曲库记录。 */
+async function importFixtureToLibrary(): Promise<void> {
+    try {
+        const songs = await importIosNativeLibrary('fixture');
+        if (songs.length === 0) {
+            // 沙盒引用去重：同一首已经导入过就返回空数组，这不算失败（重复点按钮的场景）。
+            const existing = (await readLocalSongs()).find((song) => song.nativeAudioRef);
+            if (existing) {
+                importedSongId = existing.id;
+                setReadout(
+                    IMPORT_READOUTS.import,
+                    `导入 结果: 去重 曲库里已有 ${existing.fileName} ref=${existing.nativeAudioRef} 歌词=${existing.hasLocalLyrics ? '有' : '无'}`,
+                );
+                return;
+            }
+            setReadout(IMPORT_READOUTS.import, '导入 结果: 未达成 曲库没新增曲目（取消或沙盒没拷到）');
+            return;
+        }
+        const song = songs[0]!;
+        importedSongId = song.id;
+        setReadout(
+            IMPORT_READOUTS.import,
+            `导入 结果: ${songs.length} 首 ${song.fileName} 时长=${song.duration}ms 歌词=${song.hasLocalLyrics ? '有' : '无'} ref=${song.nativeAudioRef ?? '空'}`,
+        );
+    } catch (error) {
+        setReadout(IMPORT_READOUTS.import, `导入 结果: 未完成 ${String(error)}`);
+    }
+}
+
+/** 点「读曲库」：IndexedDB 里的记录 + 原生沙盒里的文件数，重启后仍应一致。 */
+async function readLibraryState(): Promise<void> {
+    try {
+        const songs = await readLocalSongs();
+        const native = songs.filter((song) => song.nativeAudioRef);
+        const files = isIosNativeRuntime() ? await listNativeLibrary() : [];
+        setReadout(
+            IMPORT_READOUTS.library,
+            `曲库 结果: ${songs.length} 首 原生=${native.length} 沙盒文件=${files.length} 歌词=${native.some((song) => song.hasLocalLyrics) ? '有' : '无'}`,
+        );
+    } catch (error) {
+        setReadout(IMPORT_READOUTS.library, `曲库 结果: 未完成 ${String(error)}`);
+    }
+}
+
+/** 点「播放曲库里的导入曲」：曲库记录 → getAudioFromLocalSong → 上游播放链路。 */
+async function playImportedSong(): Promise<void> {
+    try {
+        const songs = await readLocalSongs();
+        const song = songs.find((s) => s.nativeAudioRef && (!importedSongId || s.id === importedSongId)) ?? songs.find((s) => s.nativeAudioRef);
+        if (!song?.nativeAudioRef) {
+            setReadout(IMPORT_READOUTS.play, '导入曲播放 结果: 未达成 曲库里没有带原生引用的曲目');
+            return;
+        }
+        importedSongId = song.id;
+        const src = await getAudioFromLocalSong(song);
+        if (!src) {
+            setReadout(IMPORT_READOUTS.play, `导入曲播放 结果: 未达成 取不到可播资源 ${song.fileName}`);
+            return;
+        }
+        const parsed = song.localLyricsContent ? parseLyricsByFormat('lrc', song.localLyricsContent) : null;
+        if (!parsed?.lines?.length) {
+            setReadout(IMPORT_READOUTS.play, `导入曲播放 结果: 未达成 曲库记录里的歌词解析不出行 ${song.fileName}`);
+            return;
+        }
+        const durationSec = song.duration > 0 ? song.duration / 1000 : FIXTURE_DURATION_SEC;
+        lyrics = parsed;
+        const result = songResultFromLocalSong(song, durationSec);
+        setCurrentSong(result);
+        setPlayQueue([result]);
+        setLyricsState(parsed);
+        setActiveLocalLyricsSource('local');
+        setDuration(durationSec);
+        setAudioSrc(src);
+        setPlayerState(PlayerState.PAUSED);
+        importPlayArmed = true;
+        importPlaySrc = src;
+        importPlayRetryAt = Date.now();
+        importPlayRetries = 0;
+        setReadout(IMPORT_READOUTS.play, `导入曲播放 结果: 等待中（曲目=${song.fileName} src=${src.slice(0, 18)}）`);
+        // React 要先把新 src 写进 <audio>；太早 play 会被随后的 load() 打断（表现就是 paused=1、t=0）。
+        for (let i = 0; i < 30; i += 1) {
+            const el = audioElement();
+            if (el && (el.src === src || el.currentSrc === src)) break;
+            await new Promise((resolve) => window.setTimeout(resolve, 100));
+        }
+        await play();
+    } catch (error) {
+        importPlayArmed = false;
+        setReadout(IMPORT_READOUTS.play, `导入曲播放 结果: 未完成 ${String(error)}`);
+    }
+}
+
+/** 采样里等到「起点」真正被播出来才写成功读数（Swift 只等读数，不追时间点）。 */
+function checkImportPlay(audio: HTMLAudioElement, t: number): void {
+    if (!importPlayArmed) return;
+    if (audio.paused) {
+        // 点过一次没播起来就自己再播：WKWebView 里 mediaTypesRequiringUserActionForPlayback=[]，
+        // 程序化 play 合法，不必赌那一次调用。
+        if (Date.now() - importPlayRetryAt > 1500) {
+            importPlayRetryAt = Date.now();
+            importPlayRetries += 1;
+            if (importPlayRetries > 5) {
+                importPlayArmed = false;
+                setReadout(IMPORT_READOUTS.play, `导入曲播放 结果: 未达成 音轨起不来（重播 ${importPlayRetries} 次仍 paused）`);
+                return;
+            }
+            void audio.play().catch(() => undefined);
+            setReadout(IMPORT_READOUTS.play, `导入曲播放 结果: 等待中（重播 ${importPlayRetries} 次，曲目=${usePlaybackStore.getState().currentSong?.name ?? '空'}）`);
+        }
+        return;
+    }
+    if (segmentLineText(t).includes('起点') && t < 4) {
+        importPlayArmed = false;
+        const appLine = appLineText();
+        const src = usePlaybackStore.getState().audioSrc ?? '';
+        setReadout(
+            IMPORT_READOUTS.play,
+            `导入曲播放 结果: 起点 t=${t.toFixed(2)} 显示=${appLine || '空'} src=${src.slice(0, 18)}`,
+        );
+    } else if (t >= 4) {
+        importPlayArmed = false;
+        setReadout(IMPORT_READOUTS.play, `导入曲播放 结果: 未达成 没在 4 秒内看到起点 t=${t.toFixed(2)}`);
+    }
+}
+
+function base64FromBytes(bytes: Uint8Array): string {
+    let bin = '';
+    const chunk = 8192;
+    for (let i = 0; i < bytes.length; i += chunk) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+}
+
+/** Windows 浏览器验收用的替身：静态服务器上的 /debug/m2-sync.{wav,lrc} 当作沙盒。
+ *  真机上是 FoliaLocalPlugin；判定链路（导入→入库→取回→播放→重启）完全一样。 */
+function installMockNativePlugin(): void {
+    const sandbox = new Map<string, { data: string; size: number }>();
+    const holder = window as unknown as { Capacitor?: { Plugins?: Record<string, unknown> } };
+    holder.Capacitor = holder.Capacitor ?? {};
+    const plugins = (holder.Capacitor.Plugins ??= {});
+    // 替身沙盒一装好就去取素材：真机上沙盒文件跨重启还在，这里也要「重启后仍有文件」，
+    // 否则重启后的播放验收会被替身自己的空沙盒假失败。
+    let seeded: Promise<void> | null = null;
+    const seed = async (): Promise<void> => {
+        const [audioRes, lrcRes] = await Promise.all([fetch('/debug/m2-sync.wav'), fetch('/debug/m2-sync.lrc')]);
+        if (!audioRes.ok) throw new Error(`替身沙盒取音频 HTTP ${audioRes.status}`);
+        if (!lrcRes.ok) throw new Error(`替身沙盒取歌词 HTTP ${lrcRes.status}`);
+        const wavBytes = new Uint8Array(await audioRes.arrayBuffer());
+        const lrcText = await lrcRes.text();
+        sandbox.set('m2-sync.wav', { data: base64FromBytes(wavBytes), size: wavBytes.length });
+        sandbox.set('m2-sync.lrc', { data: base64FromBytes(new TextEncoder().encode(lrcText)), size: lrcText.length });
+    };
+    const ensureSeed = (): Promise<void> => {
+        seeded ??= seed();
+        return seeded;
+    };
+    const pickResult = async (): Promise<FoliaPickResult> => {
+        await ensureSeed();
+        const wav = sandbox.get('m2-sync.wav')!;
+        return {
+            cancelled: false,
+            picked: 1,
+            copied: 1,
+            tracks: [
+                {
+                    id: `mock-${Date.now()}`,
+                    fileName: 'm2-sync.wav',
+                    ref: 'm2-sync.wav',
+                    fileSize: wav.size,
+                    mimeType: 'audio/wav',
+                    title: 'm2-sync',
+                    addedAt: Date.now(),
+                    duration: 24000,
+                    lyricRef: 'm2-sync.lrc',
+                },
+            ],
+            failures: [],
+        };
+    };
+    void ensureSeed().catch(() => undefined);
+    plugins.FoliaLocal = {
+        pickAudio: pickResult,
+        importFixture: pickResult,
+        readFile: async (options: { ref: string }) => {
+            await ensureSeed();
+            const hit = sandbox.get(options.ref);
+            if (!hit) throw new Error(`替身沙盒里没有 ${options.ref}`);
+            return { ref: options.ref, data: hit.data, size: hit.size };
+        },
+        listLibrary: async () => {
+            await ensureSeed();
+            return { files: Array.from(sandbox.entries()).map(([ref, value]) => ({ ref, size: value.size, modifiedAt: Date.now() })) };
+        },
+        removeTrack: async (options: { ref: string }) => {
+            sandbox.delete(options.ref);
+            return { removed: true, ref: options.ref };
+        },
+    };
+}
+
 export async function installFoliaDebugHarness(): Promise<void> {
     mount();
+    if (new URLSearchParams(window.location.search).has('mocknative')) installMockNativePlugin();
     try {
         await loadFixture();
         debug.ready = true;

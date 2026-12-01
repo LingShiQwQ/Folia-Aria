@@ -132,7 +132,7 @@ function swiftTest() {
 final class PlaybackLyricTests: XCTestCase {
 
     private let app = XCUIApplication()
-    private var evidence: [[String: String]] = []
+    private var currentTest = "播放四项"
 
     private let buttonLabels = [
         "debug-play": "播放测试曲",
@@ -141,6 +141,9 @@ final class PlaybackLyricTests: XCTestCase {
         "debug-seek-2": "拖到2秒",
         "debug-seek-10": "拖到10秒",
         "debug-seek-18": "拖到18秒",
+        "debug-import": "导入测试曲到曲库",
+        "debug-library": "读曲库",
+        "debug-import-play": "播放导入曲",
     ]
 
     override func setUp() {
@@ -156,14 +159,8 @@ final class PlaybackLyricTests: XCTestCase {
     }
 
     func testFourPlaybackOperationsSyncLyrics() throws {
-        // xcodebuild 步骤的环境变量不会透传进模拟器里的测试进程（实测两台都读到空），
-        // 所以方向按设备 idiom 判定：iPhone 竖屏、iPad 横屏；FOLIA_ORIENT 仅在能读到时覆盖。
-        let fromEnv = ProcessInfo.processInfo.environment["FOLIA_ORIENT"] ?? ""
-        let orientation = !fromEnv.isEmpty
-            ? fromEnv
-            : (UIDevice.current.userInterfaceIdiom == .pad ? "landscape" : "portrait")
-        log("生效方向 \\(orientation)（FOLIA_ORIENT=\\(fromEnv.isEmpty ? "空" : fromEnv)）")
-        XCUIDevice.shared.orientation = orientation == "landscape" ? .landscapeLeft : .portrait
+        currentTest = "播放四项"
+        let orientation = applyOrientation()
 
         // 调试台出现即说明包内 Web 资产已加载、启动弹窗已被跳过。
         let play = button("debug-play")
@@ -207,6 +204,59 @@ final class PlaybackLyricTests: XCTestCase {
         let verdict = verdictText()
         log("最终结论 \\(verdict) | 设备 \\(UIDevice.current.name) | 方向 \\(orientation)")
         XCTAssertTrue(verdict.contains("PASS"), "调试台结论不含 PASS: \\(verdict)")
+    }
+
+    /// 导入链路 + 重启续播（HANDOFF 第一步：导入、播放、关闭并重开后仍可播）。
+    func testImportedTrackSurvivesRelaunch() throws {
+        currentTest = "导入续播"
+        let orientation = applyOrientation()
+        XCTAssertTrue(button("debug-import").waitForExistence(timeout: 90),
+                      "90 秒内没有出现「导入测试曲到曲库」，说明调试台或原生插件没就绪")
+
+        // 导入内置测试曲：CI 里没法操作 UIDocumentPicker，所以走原生 importFixture，
+        // 它把包内音频与配套歌词拷进 Documents/FoliaLibrary，再由打过的 importFolder
+        // 分支写成曲库记录（稳定 ID + 相对路径）。
+        tapOp("debug-import", readoutId: "debug-op-import", readoutLabel: "导入")
+        let imported = try waitForReadout("debug-op-import", "导入 结果:", ["m2-sync.wav", "ref="], ["未达成", "未完成"], timeout: 90)
+        record("导入测试曲", imported)
+
+        // 曲库：原生沙盒与 IndexedDB 都要看得到这首歌，配套歌词也必须在。
+        tapOp("debug-library", readoutId: "debug-op-library", readoutLabel: "曲库")
+        let library = try waitForReadout("debug-op-library", "曲库 结果:", ["首", "歌词=有"], ["未达成", "未完成"], timeout: 60)
+        record("读曲库", library)
+
+        // 播放导入曲：音频是原生字节 → Blob URL，歌词是配套 .lrc。
+        tapOp("debug-import-play", readoutId: "debug-op-importplay", readoutLabel: "导入曲播放")
+        let play = try waitForReadout("debug-op-importplay", "导入曲播放 结果:", ["起点", "src=blob:"], ["未达成", "未完成"], timeout: 90)
+        record("播放导入曲", play)
+        screenshot(named: "stage-import-\\(orientation)")
+
+        // 关闭再打开：曲库记录与播放必须还在，这是第一步的验收口径。
+        app.terminate()
+        Thread.sleep(forTimeInterval: 1.5)
+        app.launch()
+        XCTAssertTrue(button("debug-library").waitForExistence(timeout: 90), "重启后 90 秒内调试台没回来")
+        tapOp("debug-library", readoutId: "debug-op-library", readoutLabel: "曲库")
+        let libraryAgain = try waitForReadout("debug-op-library", "曲库 结果:", ["首", "歌词=有"], ["未达成", "未完成"], timeout: 60)
+        record("重启后读曲库", libraryAgain)
+        tapOp("debug-import-play", readoutId: "debug-op-importplay", readoutLabel: "导入曲播放")
+        let playAgain = try waitForReadout("debug-op-importplay", "导入曲播放 结果:", ["起点", "src=blob:"], ["未达成", "未完成"], timeout: 90)
+        record("重启后播放导入曲", playAgain)
+        screenshot(named: "stage-relaunch-\\(orientation)")
+        log("导入验收 PASS | 设备 \\(UIDevice.current.name) | 方向 \\(orientation) | \\(libraryAgain) | \\(playAgain)")
+    }
+
+    /// xcodebuild 步骤的环境变量不会透传进模拟器里的测试进程（实测两台都读到空），
+    /// 所以方向按设备 idiom 判定：iPhone 竖屏、iPad 横屏；FOLIA_ORIENT 仅在能读到时覆盖。
+    private func applyOrientation() -> String {
+        let fromEnv = ProcessInfo.processInfo.environment["FOLIA_ORIENT"] ?? ""
+        let orientation = !fromEnv.isEmpty
+            ? fromEnv
+            : (UIDevice.current.userInterfaceIdiom == .pad ? "landscape" : "portrait")
+        log("生效方向 \\(orientation)（FOLIA_ORIENT=\\(fromEnv.isEmpty ? "空" : fromEnv)）")
+        XCUIDevice.shared.orientation = orientation == "landscape" ? .landscapeLeft : .portrait
+        Self.lastOrientation = orientation
+        return orientation
     }
 
     // MARK: - 调试台读取
@@ -293,10 +343,14 @@ final class PlaybackLyricTests: XCTestCase {
         NSLog("FOLIA-EVIDENCE %@", line)
     }
 
+    private static var allRecords: [[String: String]] = []
+    private static var lastOrientation = "portrait"
+
     private func record(_ op: String, _ detail: String) {
         let state = stateText()
         let line = lineText()
-        evidence.append(["op": op, "detail": detail, "state": state, "line": line])
+        // 每个测试方法是新的实例，静态累加才能让两个用例的证据都留在同一份 ops.json 里。
+        Self.allRecords.append(["op": op, "detail": detail, "state": state, "line": line, "test": currentTest])
         log("\\(op) | \\(detail) | \\(state) | \\(line)")
     }
 
@@ -313,8 +367,8 @@ final class PlaybackLyricTests: XCTestCase {
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let payload: [String: Any] = [
             "device": UIDevice.current.name,
-            "orientation": ProcessInfo.processInfo.environment["FOLIA_ORIENT"] ?? "portrait",
-            "records": evidence,
+            "orientation": Self.lastOrientation,
+            "records": Self.allRecords,
             "final": verdictText(),
         ]
         if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted]) {
@@ -322,14 +376,16 @@ final class PlaybackLyricTests: XCTestCase {
         }
     }
 
-    /// 等一条持久读数出现并包含全部关键词。判定在页面里完成，这里只等结果，
+    /// 等一条持久读数出现并包含全部关键词、且不含排除词。判定在页面里完成，这里只等结果，
     /// 所以每次查询耗时 0.5 秒也无所谓——不存在“漏过 0.6 秒时间窗”的问题。
-    private func waitForReadout(_ identifier: String, _ prefix: String, _ mustContain: [String], timeout: TimeInterval) throws -> String {
+    private func waitForReadout(_ identifier: String, _ prefix: String, _ mustContain: [String],
+                                _ forbidden: [String] = [], timeout: TimeInterval) throws -> String {
         let deadline = Date().addingTimeInterval(timeout)
         var last = ""
         while Date() < deadline {
             last = readout(identifier, NSPredicate(format: "label CONTAINS %@", prefix))
-            if !last.isEmpty && mustContain.allSatisfy({ last.contains($0) }) { return last }
+            let hit = !last.isEmpty && mustContain.allSatisfy { last.contains($0) } && !forbidden.contains { last.contains($0) }
+            if hit { return last }
             Thread.sleep(forTimeInterval: 0.3)
         }
         throw NSError(domain: "folia", code: 2, userInfo: [

@@ -1,17 +1,20 @@
 {
-  "builtAt": "2026-12-01T05:16:24.159Z",
+  "builtAt": "2026-12-01T08:04:04.720Z",
   "upstreamSha": "a82d000d077e4731427bff895db5dc6b3c3c8c7b",
   "upstreamDirty": [
     "M src/index.tsx",
+    " M src/services/localMusicService.ts",
+    " M src/types.ts",
     "?? public/debug/",
-    "?? src/debug/"
+    "?? src/debug/",
+    "?? src/services/iosLocalMusic.ts"
   ],
   "env": {
     "ELECTRON": "true",
     "VITE_FOLIA_FIXTURE": "1"
   },
-  "webFiles": 1905,
-  "webBytes": 32902687,
+  "webFiles": 1904,
+  "webBytes": 32913342,
   "entry": "index.html",
   "fixture": [
     "debug/m2-sync.wav",
