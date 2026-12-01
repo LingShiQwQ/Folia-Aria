@@ -44,12 +44,12 @@ npm.cmd run dev -- --port 5173
 
 仍阻塞播放的依赖：
 
-- 本地导入用 `window.showDirectoryPicker()`（`src/services/localMusicService.ts:287`、`:2135`），不是 `<input>`。DSH agent 浏览器的 CDP file chooser 无法脚本化喂入目录（点击「导入文件夹」只得到 `fileChooser:{"multiple":false}`，`fileChooser.input` 与 `<tab>:fileChooser` 都是 `Unsupported element id`）。真实 Edge/Chrome 手动选目录可用，里程碑 2 走手动导入。
+- 本地导入用 `window.showDirectoryPicker()`（`src/services/localMusicService.ts:287`、`:2135`），不是 `<input>`。DSH agent 浏览器的 CDP file chooser 无法脚本化喂入目录（点击「导入文件夹」只得到 `fileChooser:{"multiple":false}`，`fileChooser.input` 与 `<tab>:fileChooser` 都是 `Unsupported element id`）。里程碑 2 需在真实 Edge/Chrome 手动选择素材目录，首次导入结果待验。
 - 在线音源未登录（网易云页签需要「登录」），所以歌词来源只能是本地文件或已登录的在线账号。
-- 运行期依赖外网 importmap：`index.html:17-30` 从 aistudiocdn.com 取 react@19.2、react-dom、framer-motion@12.23.24、lucide-react@0.554、i18next@25.6.3、@google/genai。离线环境会失败，离线验证需要改 importmap。
+- 运行期依赖外网 importmap：`index.html:17-30` 从 aistudiocdn.com 取 react@19.2、react-dom、framer-motion@12.23.24、lucide-react@0.554、i18next@25.6.3、@google/genai。是否实际请求 CDN 取决于浏览器加载的模块；尚无断网复验证据，先检查 Network 请求再决定是否调整 importmap。
 - Vite dev 中间件 `/api/lyric-proxy` 只放行 `qq.com`、`y.gtimg.cn`、`kugou.com`、`kgimg.com`（`vite.config.ts:41-46`）。
 - Stage API（默认 `http://127.0.0.1:32107` + Bearer token，端点见 `test/manual/stage-client/README.md`）属于 Electron/桌面，`npm run dev` 没有这个服务；外部舞台依赖 `window.electron.getStageStatus()`（上游 `src/components/app/playback/useStagePlaybackController.ts:1112-1129`）。
-- 仓库内唯一音频素材是 `test/manual/stage-client/fixtures/stage-demo-tone.wav` 与 `stage-demo.lrc`、`stage-demo-enhanced.lrc`；歌词文件名与 wav 不配对，里程碑 2 需要自己造一对配好的素材。
+- 仓库内唯一音频素材是 `test/manual/stage-client/fixtures/stage-demo-tone.wav` 与 `stage-demo.lrc`、`stage-demo-enhanced.lrc`；标准 LRC 的时间戳为 0、1.20、2.60、4.00 秒，而 WAV 实长仅 1.20 秒。即使改为同名，也无法播放到后三行的内部检查点。
 
 ## 歌词链路（上游 commit a82d000）
 
@@ -79,7 +79,7 @@ npm.cmd run dev -- --port 5173
 | `loadedmetadata` / `seeked` capture 监听（媒体事件不冒泡） | `src/components/app/playback/bridges/usePlaybackVisualizerBridge.ts:221-222` | 原生层给出元数据就绪与 seek 完成通知 |
 | `window.AudioContext`、`createMediaElementSource` 只能调一次、`getByteFrequencyData` | `src/components/app/playback/bridges/usePlaybackAudioBridge.ts:186-187`、`:179`、同桥 `:260` | AVAudioEngine tap + 原生 FFT，或严格单源 WebAudio |
 | WaveShaper 均衡、`OfflineAudioContext`、输出设备选择 | `src/services/audioEffects/effectNodes.ts:11-12`、`src/services/analysis/trackAudio.ts:155`、`src/hooks/useAudioOutputDevice.ts:44` | 原生均衡与路由 |
-| `navigator.mediaSession`、`setActionHandler`、`setPositionState` | `src/hooks/useMediaSessionBridge.ts:62`、`:66/:72`、`:124` | `MPNowPlayingInfoCenter` + `MPCommandCenter`，事件回传成原生版 `mediaAction` |
+| `navigator.mediaSession`、`setActionHandler`、`setPositionState` | `src/hooks/useMediaSessionBridge.ts:62`、`:66/:72`、`:124` | `MPNowPlayingInfoCenter` + `MPRemoteCommandCenter`，事件回传成原生版 `mediaAction` |
 | `document.fullscreenElement` / `requestFullscreen`、Electron `toggleFullscreenWindow()` | `src/App.tsx:1702-1707`、`:1693`、`src/components/app/playback/bridges/usePlaybackInteractionBridge.ts:272` | 原生全屏与方向控制 |
 | `visibilitychange` / `document.hidden` 后台节流 | `src/components/app/backgroundThrottling/useBackgroundLyricHold.ts:39`、`src/components/app/lattice/lyrics/useLatticeLyricCanvas.ts:59` | AppState / 生命周期回调 |
 | `requestAnimationFrame`、`OffscreenCanvas`、WebGL2 | `usePlaybackVisualizerBridge.ts:453`、`src/components/visualizer/monet/monetBackground.worker.ts:27`、`src/components/visualizer/nebbia/nebbiaGl.ts:78`、`src/components/visualizer/pixi/pixiWebGLContext.ts:58`、`src/components/visualizer/pendolo/pendoloClockworkWebGL.ts:504` | WKWebView 上实测 WebGL2/OffscreenCanvas 性能 |
@@ -95,7 +95,7 @@ npm.cmd run dev -- --port 5173
 - 桥形态：`window.Capacitor?.Plugins?.FoliaNative`（`src/services/nativeAndroidBridge.ts:110-113`）；iOS 若不用 Capacitor 插件层，要自己复刻方法调用 + `addListener` 事件语义。
 - 本地导入：前端 `src/services/localMusicService.ts:1276-1284` 安卓分支 → `src/services/nativeLocalMusic.ts:264-369 pickAndroidLocalMusic()` → 原生 `FoliaNativePlugin.java:742 pickAudioFolder()`（`ACTION_OPEN_DOCUMENT_TREE` + persistable 授权）→ `:1187-1264 completePickedAudioImport()` 复制进私有目录并起 `LocalAudioServer`，回包 `{tracks:[{id,fileName,fileSize,mimeType,url}], port, picked, copied, failures, resultCode}`，`url=http://127.0.0.1:<port>/audio/<safeName>`。前端只用 ref 存库，每次播放现拼 URL（`nativeLocalMusic.ts:159-164`，注释 221：端口每次启动都变）。
 - 回环 HTTP 音频服务：`LocalAudioServer.java:130` 监听 127.0.0.1，`writeResponse:643-694` 带 `Accept-Ranges` + CORS + `Expose-Headers`（注释 36-46：WebView 播不了 `content://`，必须 Range），路由 `/audio/<id>`、`/audio/imported-*`、`/remote-audio/<token>`；平台 CDN 不下发 CORS，需带 UA/Referer（`LocalAudioServer.java:90-99`、`src/services/nativeRemoteAudio.ts:21-33`）。iOS ATS 默认拦非 https，需要 ATS 例外或 https 回环。
-- 后台播放与锁屏：前端 `src/services/nativePlaybackBridge.ts:33-47 readPayload()` + 六元组去重（`:59-66`）+ 播放中每 1000ms 强推进度（`:103-108`）→ `FoliaNativePlugin.java:1298-1326 updatePlaybackState()` → `FoliaPlaybackService.java:87 MediaSession`、`:167 startForeground(31009, notification)`、`:247-266` actions 含 `ACTION_SEEK_TO`、`PARTIAL_WAKE_LOCK`+WifiLock（`:96-108`、`:397-414`）。控制事件回传：`emitMediaAction()` → Capacitor 事件 → `nativePlaybackBridge.ts:92-97 window.dispatchEvent(new CustomEvent('folia-native-media-action',{detail:{action}}))` → `src/hooks/useNativeMediaActions.ts:13-22` 调 App 播放控制。iOS 对应 `MPNowPlayingInfoCenter`/`MPCommandCenter` + 后台音频会话。
+- 后台播放与锁屏：前端 `src/services/nativePlaybackBridge.ts:33-47 readPayload()` + 六元组去重（`:59-66`）+ 播放中每 1000ms 强推进度（`:103-108`）→ `FoliaNativePlugin.java:1298-1326 updatePlaybackState()` → `FoliaPlaybackService.java:87 MediaSession`、`:167 startForeground(31009, notification)`、`:247-266` actions 含 `ACTION_SEEK_TO`、`PARTIAL_WAKE_LOCK`+WifiLock（`:96-108`、`:397-414`）。控制事件回传：`emitMediaAction()` → Capacitor 事件 → `nativePlaybackBridge.ts:92-97 window.dispatchEvent(new CustomEvent('folia-native-media-action',{detail:{action}}))` → `src/hooks/useNativeMediaActions.ts:13-22` 调 App 播放控制。iOS 对应 `MPNowPlayingInfoCenter`/`MPRemoteCommandCenter` + 后台音频会话。
 - 音源桥：伪主机 `https://folia-bridge.invalid/<platform>` + fetch shim 翻成原生请求（`ANDROID_PORT.md:1042-1067`），iOS 必须能拦这个 host。
 - 第三方脚本沙箱（洛雪）：1×1 隐藏 WebView + 回环服务 + 出口白名单 + 限流（`FoliaLxSandboxPlugin.java`、`LxSandboxServer.java`、`LxEgress.java`、`LxLimits.java`）。
 - 登录回环：Spotify OAuth/PKCE `127.0.0.1:5588/login`（`SpotifyAuth.java:281-289`）、YTM 登录页回传 cookie+UA（`MainActivity.java:169-178`）。
@@ -116,9 +116,37 @@ swift --version
 
 Web 基线在 Windows 上跑 `npm.cmd ci` + `npm.cmd run dev -- --port 5173`，然后用浏览器按上面的点击路径进入 `#player`。
 
-## 下一步：第二步（里程碑 2）
+## 第二步清单：Windows 单曲播放与歌词同步（素材已验证，浏览器验收待测）
 
-1. 造一对能随仓分发的测试素材：一段时长已知的音频（可用仓库 fixture 或自己生成的短音）和与其**同基名**的 LRC（上游按基名匹配歌词），记录三个时间点及该时间点应出现的歌词行。
-2. 在真实 Edge/Chrome 手动点「本地」→「导入文件夹」→ 选该目录，播放该曲，验证播放、暂停、拖动进度后歌词定位是否与时间点一致（AGENTS.md 要求注明测试曲、操作时间点、预期歌词）。
-3. 记录拖动后的歌词定位行为与任何偏移语义差异（`lyricTimelineOffsetMs` + `lyricClipStartSec` + `displayOffsetMsRef` 三个语义需在原生层等价复刻，否则行切换时刻会偏）。
-4. 素材与脚本放进仓库，随工程提交保存。
+第一步已有两份检出进入空舞台的记录及截图。第二步验收从资料库导入一直覆盖到舞台显示当前行，后续 iPhone 和 iPad 模拟器复用同一素材和检查点。
+
+1. [x] **固定素材已验证。** 从本仓库根目录运行 `node test/fixtures/make-m2-fixture.mjs` 可重新生成 `test/fixtures/m2/m2-sync.wav` 和同目录同名 LRC。WAV 为 24 秒、44.1 kHz、16 位单声道 PCM；歌词在 0、8、16 秒开始。上游会估算短句结束时间，前三个有效区间分别为 0–3、8–11、16–21 秒，检查点取 2、10、18 秒。
+2. [ ] **启动已验收版本。** 在 Web 参考检出中运行 `npm.cmd run dev -- --port 5173 --strictPort`，用 Edge 或 Chrome 打开终端显示的 Local 地址。记录浏览器版本，将播放速度设为 1×，使用默认歌词偏移（0 ms）和能辨认当前行的歌词样式。
+3. [ ] **通过真实资料库导入。** 在「本地 → 导入文件夹」选择只含上述 WAV 和 LRC 的目录，确认列表出现测试曲。点曲目播放，进入可视化单曲舞台，核对可听声音、推进的播放时间和原创歌词。导入失败时记录目录授权或扫描错误；有声音无歌词时先查同目录、同基名和歌词编码。
+4. [ ] **完成下表并记录实际结果。** 暂停和拖动均从播放器控件操作，以松手后的实际播放位置核对当前歌词。每个检查点放在该行中部，避免行切换瞬间的动画干扰判读。
+
+| 操作 | 预期结果 | 实测 |
+| --- | --- | --- |
+| 从头连续播放，依次观察 00:02、00:10、00:18 | 当前行依次为「起点」「中段」「终段」，音频持续播放 | 待测 |
+| 回到 00:10 附近暂停，等待 5 秒 | 音频停止，播放位置保持，当前行仍为「中段」 | 待测 |
+| 恢复播放，再向后段拖至 00:18 | 继续有声播放，当前行更新为「终段」 | 待测 |
+| 趁仍在播放，向开头拖回 00:02 | 播放位置回退，当前行回到「起点」，随后按顺序继续 | 待测 |
+
+5. [ ] **保留能复判的证据。** 每项填写实际播放位置、实际高亮歌词和通过或失败；记录上游 SHA、浏览器版本、歌词偏移设置及素材路径。至少保存一次能同时辨认位置和当前行的截图或短录屏。若失败，分别记录音频时间是否改变、继续播放是否有声、歌词是否换行，以便定位导入、播放或渲染环节。
+6. [ ] **完成交接。** 从资料库重新打开这首歌复验失败后修复的项目。导入和四组操作均有实测结果且通过时，将里程碑 2 标为完成；把素材及结果路径交给下一阶段的模拟器测试人员。
+
+## 第三步清单：在 iPhone 和 iPad 模拟器复验（待执行）
+
+**目标。** 同一个 iOS 应用包在两种模拟器上加载 Folia 原有歌词舞台，播放与 Windows 相同的 WAV/LRC，复验连续播放、暂停和双向拖动。当前仓库还没有 Xcode 工程或模拟器结果。第二步的浏览器实测补齐后，再比较双端结果。
+
+1. [ ] **固定可重建的 Web 产物。** 从第一步记录的 Folia 提交构建，保留锁文件；用 `npm ci`、`npm run build` 生成前端资源并核实入口和静态文件。将测试曲与歌词随调试包内置，提供一个点按即可播放该曲目的测试入口，沿用上游播放时钟、LRC 解析和舞台。正式文件导入留到曲库阶段。
+2. [ ] **建立 Capacitor 容器。** 在本仓库记录实际使用的 Node、Capacitor 和 Xcode 版本，锁定匹配的 core、CLI 和 iOS 包版本。设置应用标识及指向 Web 产物的 `webDir`；首次运行 `npx cap add ios`，以后每次 Web 构建后运行 `npx cap sync ios`。将原生工程和共享 scheme 纳入版本控制。关闭 Windows 开发服务器后启动应用，以确认舞台及测试素材从包内加载。
+3. [ ] **准备 macOS 执行环境。** 在可用的远程 Mac 或 macOS CI 上运行 `xcodebuild -version`、`xcrun simctl list devices available`。用 `xcodebuild -list` 配合实际工程或 workspace 找到共享 scheme；分别记录一台 iPhone、一台 iPad 的设备名、系统版本和 UDID。当前仓库尚未配置远端或 CI，首次交接需记录实际使用的运行环境。
+4. [ ] **分别构建和启动。** 用实际 scheme 与 `-destination "platform=iOS Simulator,id=<UDID>"` 指定设备。交互验证可在 Xcode 中选对应模拟器运行；CI 使用包含启动及播放断言的 UI 测试目标，分别运行 `xcodebuild test`，给两次运行指定不同的 `-resultBundlePath`。逐台确认可打开测试曲、进入歌词舞台、看到进度推进。
+5. [ ] **逐台复跑第二步四组操作。** 在 1×、0 ms 偏移下，核对 2/10/18 秒三行歌词；在 10 秒暂停 5 秒；恢复后拖到 18 秒，再反向拖回 2 秒。每次记下操作后的播放位置、实际高亮行和是否继续播放。iPhone 竖屏和 iPad 横屏分别留一份位置与歌词可辨认的截图或录屏。无可监听音频输出的 runner 单列听感为待测。
+6. [ ] **完成交接。** 记录提交 SHA、构建命令、两台设备的结果及证据路径。只有构建日志时登记为“已构建”；两端各自通过四组操作后登记为“模拟器播放验收通过”。任一端失败时，保留首次出错的位置、实际歌词及控制台错误。锁屏、系统中断和真机后台播放在后续里程碑验证。
+
+| 平台 | 启动舞台 | 连续播放 | 暂停保持 | 向后段拖动 | 向开头拖动 | 证据 |
+| --- | --- | --- | --- | --- | --- | --- |
+| iPhone 模拟器 | 待测 | 待测 | 待测 | 待测 | 待测 | — |
+| iPad 模拟器 | 待测 | 待测 | 待测 | 待测 | 待测 | — |
