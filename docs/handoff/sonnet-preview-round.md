@@ -32,7 +32,7 @@
 
 ## 打包与回退
 
-`device-ipa` 工作流现在有两个 job：推送分支时 `device-upstream` 与 `device-sonnet` 各跑一次 macOS 构建，分别产出工件 `Folia-device-IPA`（`Folia-unsigned.ipa`，旧布局）与工件 `Folia-sonnet-preview-IPA`（`Folia-sonnet-preview.ipa`，新样式）；两个 job 还都 `needs: scan-tests`，整目录扫描单测不过就不出包。手动 Run workflow 时 `layout` 选 `sonnet` 就只出预览包，`ipa_name` / `build_number` 可覆盖默认值。构建号规则改了：两个 job 的 `FOLIA_IPA_BUILD` 默认都取本次 run 序号，两包同号——构建号不同会让后装的那包被当成降级，A/B 与回退就得先卸载，区分两包靠文件名与 `SOURCE.txt` 的 `Layout:` 行。app id 仍是 `top.izuna.folia.ios`，负责人可覆盖安装并与上一版对比，旧布局包保留；重签仍由负责人侧完成。注：本机的 GitHub API 对 `workflow_dispatch` 一律返回 404（GET 与 POST 其它端点正常），所以别指望脚本触发，推送即可。
+`device-ipa` 工作流现在有两个 job：推送分支时 `device-upstream` 与 `device-sonnet` 各跑一次 macOS 构建，分别产出工件 `Folia-device-IPA`（`Folia-unsigned.ipa`，旧布局）与工件 `Folia-sonnet-preview-IPA`（`Folia-sonnet-preview.ipa`，新样式）；两个 job 还都 `needs: scan-tests`，整目录扫描单测不过就不出包。手动 Run workflow 时 `layout` 选 `sonnet` 就只出预览包，`ipa_name` / `build_number` 可覆盖默认值。构建号规则改了：两个 job 的 `FOLIA_IPA_BUILD` 默认都取本次 run 序号，两包同号——构建号不同会让后装的那包被当成降级，A/B 与回退就得先卸载，区分两包靠文件名与 `SOURCE.txt` 的 `Layout:` 行。app id 仍是 `top.izuna.folia.ios`，负责人可覆盖安装并与上一版对比，旧布局包保留；重签仍由负责人侧完成。触发方式更正：之前记录的「本机对 `workflow_dispatch` 一律 404」其实是 git 凭据没取到（进程里的 `GIT_CONFIG_COUNT` 让 `git credential fill` 失败，请求带着空 token 打 API）；清掉 `GIT_*` 再取凭据后，`POST /actions/workflows/device-ipa.yml/dispatches` 返回 204、`POST /actions/runs/<id>/rerun-failed-jobs` 返回 201，推送之外的手动触发与重跑失败 job 都可用，工件下载也带这个 Bearer 直接拿到 zip。
 
 已出包（运行 46737451793，run 序号 13，源码 `aac849680dfbe85c1f3d75849847abc0c5588572`，macos-15，`scan-tests` 与两个出包 job 均 success；同号规则已生效，两包 `Build version: 13`，逐项核对见 `docs/handoff/ci-run-46737451793/verify.txt`）：
 
@@ -41,6 +41,9 @@
 - 上一版两包（运行 46730305355，源码 `edb7d79`，构建号 3／2）仍可用；这一版同号 13，比两者都大，装过旧包的设备覆盖安装即可，不需要先卸载。
 - 两个包的 `build-device-ipa.sh` 第 4 步都跑过带 12 项布局标记 + 3 项跳转计时标记校验的 Web 构建，校验不过就构建失败，所以包内一定带着对应布局的样式与埋点。
 - 两包 `Info.plist` 一致：`CFBundleIdentifier = top.izuna.folia.ios`、`CFBundleShortVersionString = 1.0`、`UIBackgroundModes = [audio]`、`UIDeviceFamily = [1, 2]`（iPhone + iPad）、`MinimumOSVersion = 16.0`、`UIRequiredDeviceCapabilities = [arm64]`；`index.html` 带 `viewport-fit=cover`，安全区样式才有意义。
+- 只有文档的那次推送（运行 46742640628，run 序号 14，head `25165f9`）没出包：`scan-tests` 排队 15 分钟（20:52:50 → 21:07:52）被 GitHub 判 `cancelled`，`steps=0`、日志 blob 返回 `BlobNotFound`，也就是根本没拿到 runner，不是代码问题；两个出包 job 因此 `skipped`。用 `rerun-failed-jobs` 重跑又被取消一次（同样 `steps=0`），原因看起来是这个账号同一时刻只有一个 macOS runner 可用——同时并发的运行 46746034083 占着它，排队超过 15 分钟就被取消。结论：macOS job 别并发，一次只发一个 run。
+- 同一时间手动 `workflow_dispatch`（运行 46746034083，只选 `layout=upstream`）跑绿了：`scan-tests` success（21:11:17 → 21:20:46）、`device-upstream` success（→ 21:24:12，工件 `Folia-device-IPA`），说明 HEAD `25165f9` 的代码与扫描单测都是好的，只是这一版按输入只出旧布局包（构建号 15），不与任何预览包同号，先别把它和 13／14 号包混着装。
+- 交付仍以 run 13 的两个 13 号包为准（HEAD 代码与其一致）；下一次推送（文档改动）会出同号的一对新包，构建号取该次 run 序号，装新的即可。
 
 ## 仍需真机确认（负责人）
 
