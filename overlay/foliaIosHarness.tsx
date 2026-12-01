@@ -15,7 +15,7 @@
 //   #debug-op-import     导入 结果: 1 首 m2-sync.wav 时长=24000ms 歌词=有 ref=<沙盒文件名>
 //   #debug-op-library    曲库 结果: 1 首 原生=1 沙盒文件=2 歌词=有
 //   #debug-op-importplay 导入曲播放 结果: 起点 t=2.03 显示=起点 src=blob:…
-//   #debug-op-audio    系统音频 结果: category=playback active=true commands=true background=["audio"] mediaSession=…
+//   #debug-op-audio    系统音频 结果: category=playback active=true commands=true background=["audio"] mediaSession=… bridge=已装
 //   #debug-op-remote   遥控 结果: 已生效暂停 t=… paused=1 store=PAUSED | 已生效拖到10秒 … | 等待中 | 未达成 | 未完成
 //   #debug-op-lockinfo 锁屏信息 结果: title=… elapsed=… rate=1 interrupted=false 实际t=…
 // Windows 浏览器验收时加 `&mocknative=1`，用静态服务器当替身沙盒；真机上是 FoliaLocalPlugin。
@@ -628,7 +628,7 @@ function checkImportPlay(audio: HTMLAudioElement, t: number): void {
 
 // ── 系统音频验收（HANDOFF「系统音频」）───────────────────────────────
 // 三条读数（同样持久 aria-label，Swift 按 `… 结果:` 定位）：
-//   #debug-op-audio    系统音频 结果: category=playback active=true commands=true background=["audio"] mediaSession=false
+//   #debug-op-audio    系统音频 结果: category=playback active=true commands=true background=["audio"] mediaSession=false bridge=已装
 //   #debug-op-remote   遥控 结果: 已生效暂停 t=… paused=1 store=PAUSED | 已生效拖到10秒 … | 等待中 | 未达成 | 未完成
 //   #debug-op-lockinfo 锁屏信息 结果: title=… elapsed=… rate=1 interrupted=false 实际t=…
 // 遥控命令走原生 MPRemoteCommandCenter → folia-remote-command 事件 → src/services/iosAudioBridge.ts
@@ -647,7 +647,7 @@ async function startSystemAudio(): Promise<void> {
         const status = await startNativeAudio(false);
         setReadout(
             AUDIO_READOUTS.session,
-            `系统音频 结果: category=${status.category ?? '?'} active=${status.active ?? '?'} commands=${status.commandsInstalled ?? '?'} background=${JSON.stringify(status.backgroundMode ?? [])} mediaSession=${'mediaSession' in navigator}`,
+            `系统音频 结果: category=${status.category ?? '?'} active=${status.active ?? '?'} commands=${status.commandsInstalled ?? '?'} background=${JSON.stringify(status.backgroundMode ?? [])} mediaSession=${'mediaSession' in navigator} bridge=${audioBridge ? '已装' : '未装'}`,
         );
     } catch (error) {
         setReadout(AUDIO_READOUTS.session, `系统音频 结果: 未完成 ${String(error)}`);

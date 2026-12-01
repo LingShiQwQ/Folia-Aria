@@ -139,7 +139,7 @@ final class PlaybackLyricTests: XCTestCase {
         let session = try waitForReadout(
             "debug-op-audio",
             "系统音频 结果:",
-            ["category=playback", "active=true", "commands=true", "background=[\"audio\"]"],
+            ["category=playback", "active=true", "commands=true", "background=[\"audio\"]", "bridge=已装"],
             ["等待中", "未完成"],
             timeout: 40
         )

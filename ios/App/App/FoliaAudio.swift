@@ -118,8 +118,12 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func statusPayload() -> [String: Any] {
         let session = AVAudioSession.sharedInstance()
+        // 系统返回的是 `AVAudioSessionCategoryPlayback` 这种常量名，读数里统一成短词，
+        // 便于调试台与测试断言对齐；原始值另存一份方便排查。
+        let rawCategory = session.category.rawValue
         var payload: [String: Any] = [
-            "category": session.category.rawValue,
+            "category": rawCategory.contains("Playback") ? "playback" : rawCategory,
+            "categoryRaw": rawCategory,
             "active": sessionActive,
             "sampleRate": session.sampleRate,
             "commandsInstalled": commandsInstalled,
