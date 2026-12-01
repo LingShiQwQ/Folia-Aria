@@ -4,7 +4,7 @@
 
 目标是给负责人一份能自行重签、同时侧载到 iPhone 和 iPad 的本地音乐播放器 IPA。Capacitor 容器、本地文件选择器、曲库索引和系统音频桥均已有实现。
 
-**最新一轮真机包（含 Sonnet 移动样式预览）**：`device-ipa` 工作流已改成矩阵，分支每次推送都会跑两个 macOS job，分别产出工件 `Folia-device-IPA`（`Folia-unsigned.ipa`，旧布局）和 `Folia-sonnet-preview-IPA`（`Folia-sonnet-preview.ipa`，`CURRENT_PROJECT_VERSION=3`）。app id 仍是 `top.izuna.folia.ios`，预览包可覆盖安装并与旧布局对比；实施与验证记录见 `docs/handoff/sonnet-preview-round.md`，样式方案见 `docs/Sonnet移动样式试行方案.md`，待办清单见 `docs/移动端待解决问题.md`。采用与否由负责人在真机判断，不满意就换回旧布局包。注：本机 GitHub API 对 `workflow_dispatch` 返回 404，靠推送触发即可，不要等手动运行。
+**最新一轮真机包（含 Sonnet 移动样式预览）**：`device-ipa` 工作流已拆成 `device-upstream` 与 `device-sonnet` 两个 job，分支每次推送都会各跑一次 macOS 构建，分别产出工件 `Folia-device-IPA`（`Folia-unsigned.ipa`，旧布局）和 `Folia-sonnet-preview-IPA`（`Folia-sonnet-preview.ipa`，`CURRENT_PROJECT_VERSION=3`）。app id 仍是 `top.izuna.folia.ios`，预览包可覆盖安装并与旧布局对比；实施与验证记录见 `docs/handoff/sonnet-preview-round.md`，样式方案见 `docs/Sonnet移动样式试行方案.md`，待办清单见 `docs/移动端待解决问题.md`。采用与否由负责人在真机判断，不满意就换回旧布局包。注：本机 GitHub API 对 `workflow_dispatch` 返回 404，靠推送触发即可，不要等手动运行。
 
 **旧布局包（上一版）：GitHub Actions「Build unsigned device IPA」第 5 轮，run 46669453726，源码 `6192cf8`（分支顶端），macos-15，成功。** 产物为构建工件 `Folia-device-IPA`（13,905,068 字节），解压后是 `Folia-unsigned.ipa`（14,294,351 字节），`Payload/App.app` 齐全，`App.app/SOURCE.txt` 记录源码提交 `6192cf80…` 与上游 `a82d000d…`。仓库内另存了一份副本 `dist/Folia-unsigned-6192cf8.ipa`；上一轮 run 46668164938（源码 `40f676f`）内容与它一致，副本在 `dist/Folia-unsigned-40f676f.ipa`。`dist/Folia-unsigned.ipa` 是更早的本地包（不含移动端修复，见「移动端「本地」页签为什么点不动」），不要拿它侧载。仓库是公开仓库，macOS 运行器可用，不存在计费阻塞。分支顶端每次推送都会再出一版（默认 `layout=upstream`，即旧布局），应用代码只随源码提交变化，文档提交不影响包内容，取最新一轮即可。
 

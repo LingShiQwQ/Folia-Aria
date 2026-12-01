@@ -32,7 +32,7 @@
 
 ## 打包与回退
 
-`device-ipa` 工作流现在是矩阵：分支每次推送都会跑两个 macOS job，各出一包——工件 `Folia-device-IPA`（`Folia-unsigned.ipa`，旧布局）与工件 `Folia-sonnet-preview-IPA`（`Folia-sonnet-preview.ipa`，`CURRENT_PROJECT_VERSION=3`）。手动 Run workflow 时 `layout` 选 `sonnet` 就只出预览包，`ipa_name` / `build_number` 可覆盖矩阵默认值。app id 仍是 `top.izuna.folia.ios`，负责人可覆盖安装并与上一版对比，旧布局包保留；重签仍由负责人侧完成。注：本机的 GitHub API 对 `workflow_dispatch` 一律返回 404（GET 与 POST 其它端点正常），所以别指望脚本触发，推送即可。
+`device-ipa` 工作流现在有两个 job：推送分支时 `device-upstream` 与 `device-sonnet` 各跑一次 macOS 构建，分别产出工件 `Folia-device-IPA`（`Folia-unsigned.ipa`，旧布局）与工件 `Folia-sonnet-preview-IPA`（`Folia-sonnet-preview.ipa`，`CURRENT_PROJECT_VERSION=3`）。手动 Run workflow 时 `layout` 选 `sonnet` 就只出预览包，`ipa_name` / `build_number` 可覆盖默认值。app id 仍是 `top.izuna.folia.ios`，负责人可覆盖安装并与上一版对比，旧布局包保留；重签仍由负责人侧完成。注：本机的 GitHub API 对 `workflow_dispatch` 一律返回 404（GET 与 POST 其它端点正常），所以别指望脚本触发，推送即可。
 
 ## 仍需真机确认（负责人）
 

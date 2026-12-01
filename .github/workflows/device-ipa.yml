@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       layout:
-        description: 只出这一种布局（不手动运行时两种布局各出一包）
+        description: 只出这一种布局（推送时两种布局各出一包）
         type: choice
         required: true
         default: upstream
@@ -23,26 +23,14 @@ on:
 permissions:
   contents: read
 jobs:
-  device:
-    if: github.event_name != 'workflow_dispatch' || inputs.layout == matrix.layout
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - layout: upstream
-            ipa_name: Folia-unsigned.ipa
-            artifact_name: Folia-device-IPA
-            build_number: ''
-          - layout: sonnet
-            ipa_name: Folia-sonnet-preview.ipa
-            artifact_name: Folia-sonnet-preview-IPA
-            build_number: '3'
+  device-upstream:
+    if: github.event_name != 'workflow_dispatch' || inputs.layout == 'upstream'
     runs-on: macos-15
     timeout-minutes: 60
     env:
-      FOLIA_IOS_LAYOUT: ${{ matrix.layout }}
-      FOLIA_IPA_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.ipa_name != '' && inputs.ipa_name || matrix.ipa_name }}
-      FOLIA_IPA_BUILD: ${{ github.event_name == 'workflow_dispatch' && inputs.build_number != '' && inputs.build_number || matrix.build_number }}
+      FOLIA_IOS_LAYOUT: upstream
+      FOLIA_IPA_NAME: ${{ inputs.ipa_name }}
+      FOLIA_IPA_BUILD: ${{ inputs.build_number }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -51,6 +39,25 @@ jobs:
       - run: bash scripts/build-device-ipa.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact_name }}
+          name: Folia-device-IPA
+          path: dist/*.ipa
+          if-no-files-found: error
+  device-sonnet:
+    if: github.event_name != 'workflow_dispatch' || inputs.layout == 'sonnet'
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      FOLIA_IOS_LAYOUT: sonnet
+      FOLIA_IPA_NAME: ${{ inputs.ipa_name != '' && inputs.ipa_name || 'Folia-sonnet-preview.ipa' }}
+      FOLIA_IPA_BUILD: ${{ inputs.build_number != '' && inputs.build_number || '3' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: bash scripts/build-device-ipa.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Folia-sonnet-preview-IPA
           path: dist/*.ipa
           if-no-files-found: error
