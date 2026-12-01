@@ -30,6 +30,16 @@ const T = {
     proxy: 'FA110000000000000000000D',
 };
 
+// 整目录扫描：测试文件 + 被测源码都要编进 AppTests。
+// AppTests 是 UI 测试包，不能 `@testable import App`，所以 FoliaDirectoryScan.swift
+// （不依赖 Capacitor）直接参与测试目标编译，模拟器 CI 才能单测扫描逻辑。
+const S = {
+    scanTestsFileRef: 'FA1300000000000000000001',
+    scanTestsBuildFile: 'FA1300000000000000000002',
+    scanSourceFileRef: 'FA1300000000000000000003',
+    scanSourceBuildFile: 'FA1300000000000000000004',
+};
+
 if (!fs.existsSync(pbxPath)) {
     console.error(`[error] 找不到 ${pbxPath}，先执行 npx cap add ios`);
     process.exit(1);
@@ -59,6 +69,17 @@ if (pbx.includes(T.testsTarget)) {
     fs.writeFileSync(pbxPath, pbx, 'utf8');
     console.log(`[ok] 已写入 AppTests 目标: ${pbxPath}`);
 }
+
+// 整目录扫描的两条编译条目：目标已存在时也要补，可重复运行。
+for (const required of [path.join(testsDir, 'DirectoryScanTests.swift'), path.join(repo, 'ios', 'App', 'App', 'FoliaDirectoryScan.swift')]) {
+    if (!fs.existsSync(required)) throw new Error(`扫描测试缺少文件: ${required}`);
+}
+pbx = after(pbx, '/* Begin PBXBuildFile section */\n', `\t\t${S.scanTestsBuildFile} /* DirectoryScanTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ${S.scanTestsFileRef} /* DirectoryScanTests.swift */; };\n\t\t${S.scanSourceBuildFile} /* FoliaDirectoryScan.swift in Sources */ = {isa = PBXBuildFile; fileRef = ${S.scanSourceFileRef} /* FoliaDirectoryScan.swift */; };\n`);
+pbx = after(pbx, '/* Begin PBXFileReference section */\n', `\t\t${S.scanTestsFileRef} /* DirectoryScanTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectoryScanTests.swift; sourceTree = "<group>"; };\n\t\t${S.scanSourceFileRef} /* FoliaDirectoryScan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../App/FoliaDirectoryScan.swift"; sourceTree = "<group>"; };\n`);
+pbx = after(pbx, `\t\t\t\t${T.testFileRef} /* PlaybackLyricTests.swift */,\n`, `\t\t\t\t${S.scanTestsFileRef} /* DirectoryScanTests.swift */,\n\t\t\t\t${S.scanSourceFileRef} /* FoliaDirectoryScan.swift */,\n`);
+pbx = after(pbx, `\t\t\t\t${T.testBuildFile} /* PlaybackLyricTests.swift in Sources */,\n`, `\t\t\t\t${S.scanTestsBuildFile} /* DirectoryScanTests.swift in Sources */,\n\t\t\t\t${S.scanSourceBuildFile} /* FoliaDirectoryScan.swift in Sources */,\n`);
+fs.writeFileSync(pbxPath, pbx, 'utf8');
+console.log('[ok] AppTests 已包含 DirectoryScanTests.swift 与 FoliaDirectoryScan.swift');
 
 fs.mkdirSync(schemeDir, { recursive: true });
 fs.writeFileSync(path.join(schemeDir, 'App.xcscheme'), scheme(), 'utf8');

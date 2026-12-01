@@ -31,6 +31,10 @@ npm ci
 echo "移动样式布局: $ios_layout"
 VITE_FOLIA_FIXTURE=0 FOLIA_IOS_LAYOUT="$ios_layout" npm run web:build
 
+# 工程条目由脚本重建：容器重新生成后也不会漏掉原生文件与测试条目。
+node scripts/ios-add-native.mjs
+node scripts/ios-add-tests.mjs
+
 # 构建号覆盖只在给了 FOLIA_IPA_BUILD 时生效；macOS 自带 bash 3.2，空数组要这样展开。
 build_version=()
 [[ -n "$ipa_build" ]] && build_version=("CURRENT_PROJECT_VERSION=$ipa_build")

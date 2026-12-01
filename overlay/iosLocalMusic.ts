@@ -18,12 +18,31 @@ export interface FoliaNativeTrack {
     addedAt: number;
     duration: number;
     lyricRef?: string;
+    /** 整目录导入才有：所选根目录名 + 相对路径，曲目的稳定身份。 */
+    rootName?: string;
+    relativePath?: string;
+    /** 源文件（选择器里的原文件）的大小与修改时间，用于重复扫描时判断是否要更新。 */
+    sourceSize?: number;
+    sourceModifiedAt?: number;
+    lyricSize?: number;
 }
 
 export interface FoliaPickResult {
     cancelled: boolean;
     picked: number;
     copied: number;
+    tracks: FoliaNativeTrack[];
+    failures: Array<{ file: string; error: string }>;
+}
+
+/** 整目录导入的返回：扫描到的音频数、成功入库数、目录数、是否被上限截断。 */
+export interface FoliaFolderResult {
+    cancelled: boolean;
+    root: string;
+    scanned: number;
+    copied: number;
+    directories: number;
+    truncated: boolean;
     tracks: FoliaNativeTrack[];
     failures: Array<{ file: string; error: string }>;
 }
@@ -36,6 +55,7 @@ export interface FoliaLibraryFile {
 
 interface FoliaLocalPlugin {
     pickAudio?: (options?: { expectedRootName?: string }) => Promise<FoliaPickResult>;
+    pickFolder?: () => Promise<FoliaFolderResult>;
     readFile?: (options: { ref: string }) => Promise<{ ref: string; data: string; size: number }>;
     listLibrary?: () => Promise<{ files: FoliaLibraryFile[] }>;
     importFixture?: (options?: { audioName?: string; lyricName?: string }) => Promise<FoliaPickResult>;
@@ -87,6 +107,30 @@ export async function pickNativeAudio(expectedRootName?: string): Promise<FoliaP
         tracks: result.tracks ?? [],
         failures: result.failures ?? [],
     };
+}
+
+/** 整目录导入：选一次音乐根目录，递归扫描与逐目录歌词配对都在原生侧完成。 */
+export async function pickNativeFolder(): Promise<FoliaFolderResult> {
+    const plugin = nativePlugin();
+    if (!plugin?.pickFolder) requirePlugin('pickFolder');
+    noteNativeStep('folder:start');
+    const result = await plugin.pickFolder!();
+    noteNativeStep(`folder:result cancelled=${result.cancelled} root=${result.root} scanned=${result.scanned} copied=${result.copied} directories=${result.directories} truncated=${result.truncated} failures=${result.failures?.length ?? 0}`);
+    return {
+        cancelled: result.cancelled === true,
+        root: result.root ?? '',
+        scanned: result.scanned ?? 0,
+        copied: result.copied ?? 0,
+        directories: result.directories ?? 0,
+        truncated: result.truncated === true,
+        tracks: result.tracks ?? [],
+        failures: result.failures ?? [],
+    };
+}
+
+/** 原生侧是否已经支持目录导入；不支持时上层退回多选文件的老路径。 */
+export function hasNativeFolderPicker(): boolean {
+    return nativePlugin()?.pickFolder !== undefined;
 }
 
 /** 把构建产物里自带的测试曲当作一次真实导入跑一遍（模拟器没有人工文件选择器）。 */
@@ -181,15 +225,17 @@ export function buildNativeSong(track: FoliaNativeTrack, meta: { title?: string;
         filePath: `iOS/FoliaLibrary/${track.ref}`,
         duration: track.duration,
         fileSize: track.fileSize,
-        fileLastModified: track.addedAt,
+        fileLastModified: track.sourceModifiedAt ?? track.addedAt,
         mimeType: track.mimeType,
         addedAt: track.addedAt,
         title,
         titleOrigin: 'import',
         importedMetadata: { title, titleSource: 'filename', artistNames },
-        folderName: 'iOS 文件选择器',
+        folderName: track.rootName ? `iOS 目录：${track.rootName}` : 'iOS 文件选择器',
         nativeAudioRef: track.ref,
         nativeLyricRef: track.lyricRef,
+        nativeRootName: track.rootName,
+        nativeRelativePath: track.relativePath,
         hasManualLyricSelection: false,
         noAutoMatch: false,
     };

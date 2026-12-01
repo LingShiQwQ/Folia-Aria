@@ -16,6 +16,7 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "FoliaLocal"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "pickAudio", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "pickFolder", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readFile", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "listLibrary", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "importFixture", returnType: CAPPluginReturnPromise),
@@ -61,6 +62,57 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
                 "tracks": result.tracks,
                 "failures": result.failures
             ])
+        }
+        activePickerDelegate = delegate
+        picker.delegate = delegate
+        presenter.present(picker, animated: true)
+    }
+
+    /// 整目录导入：选一个音乐根目录，递归扫描子目录里的音频，在各自目录内配对同名歌词。
+    /// 曲目 id 由「根目录名 + 相对路径」决定，重复扫描同一棵树会原地更新已有记录。
+    @objc func pickFolder(_ call: CAPPluginCall) {
+        DispatchQueue.main.async { self.presentFolderPicker(call) }
+    }
+
+    private func presentFolderPicker(_ call: CAPPluginCall) {
+        guard let presenter = bridge?.viewController else {
+            call.reject("没有可用于弹出文件选择器的视图控制器")
+            return
+        }
+        guard activePickerDelegate == nil, presenter.presentedViewController == nil else {
+            call.reject("请关闭当前弹窗后再导入文件夹")
+            return
+        }
+        // asCopy: false —— 要的是目录本身，逐个文件由扫描器复制，目录结构保留在相对路径里。
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        picker.allowsMultipleSelection = false
+        let delegate = FoliaPickerDelegate { [weak self] urls, cancelled in
+            guard let self = self else { return }
+            self.activePickerDelegate = nil
+            let empty: [String: Any] = ["cancelled": true, "root": "", "scanned": 0, "copied": 0,
+                                        "directories": 0, "truncated": false, "tracks": [], "failures": []]
+            guard !cancelled, let root = urls.first else {
+                call.resolve(empty)
+                return
+            }
+            let scoped = root.startAccessingSecurityScopedResource()
+            // 扫描 + 拷贝 + 时长探测都放在后台队列：整库可能上千首，主线程会卡住界面。
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = FoliaDirectoryScanner.scan(root: root, libraryDir: FoliaLibraryStore.directory())
+                if scoped { root.stopAccessingSecurityScopedResource() }
+                DispatchQueue.main.async {
+                    call.resolve([
+                        "cancelled": false,
+                        "root": root.lastPathComponent,
+                        "scanned": result.audioCount,
+                        "copied": result.tracks.count,
+                        "directories": result.directories,
+                        "truncated": result.truncated,
+                        "tracks": result.tracks,
+                        "failures": result.failures
+                    ])
+                }
+            }
         }
         activePickerDelegate = delegate
         picker.delegate = delegate

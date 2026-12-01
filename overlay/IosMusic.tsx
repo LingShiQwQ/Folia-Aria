@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { ArrowLeft, ChevronRight, FolderOpen, Music2, Pause, Play, Plus, SkipBack, SkipForward } from 'lucide-react';
 import type { LocalSong, SongResult } from './types';
 import { importIosNativeLibrary } from './services/localMusicService';
+import { hasNativeFolderPicker } from './services/iosLocalMusic';
 import { currentTime } from './stores/motionSignals';
 import './iosMusic.css';
 
@@ -46,6 +47,7 @@ export default function IosMusic(p: Props) {
     const [busy, setBusy] = useState(false);
     const [message, setMessage] = useState('');
     const [query, setQuery] = useState('');
+    const folderImport = hasNativeFolderPicker();
     useEffect(() => { void p.refresh(); }, [p.refresh]);
     async function add() {
         if (busy) return;
@@ -65,9 +67,9 @@ export default function IosMusic(p: Props) {
         <section className="ios-library">
             <header><h1>曲库</h1><button onClick={p.openFull}>完整界面</button></header>
             <div className="ios-tools"><input type="search" aria-label="搜索本地歌曲" placeholder="搜索歌曲" value={query} onChange={e => setQuery(e.target.value)}/>
-                <button className="ios-add" onClick={add} disabled={busy}><Plus size={18}/>{busy ? '导入中' : '导入歌曲'}</button></div>
+                <button className="ios-add" onClick={add} disabled={busy}><Plus size={18}/>{busy ? '导入中' : folderImport ? '导入目录' : '导入歌曲'}</button></div>
             {message && <p role="status">{message}</p>}
-            <div className="ios-list">{!p.songs.length ? <div className="ios-empty"><FolderOpen size={36}/><h2>曲库里还没有歌曲</h2><p>从“文件”选择音频，可同时选取同名 LRC 歌词。</p></div>
+            <div className="ios-list">{!p.songs.length ? <div className="ios-empty"><FolderOpen size={36}/><h2>曲库里还没有歌曲</h2><p>{folderImport ? '选择音乐根目录，子目录里的音频会一次导入，歌词在各自目录里按同名配对。' : '从“文件”选择音频，可同时选取同名 LRC 歌词。'}</p></div>
                 : !filtered.length ? <p>没有匹配的歌曲</p> : filtered.map(s => <button className="ios-track" key={s.id} onClick={() => { void p.play(s).catch(e => setMessage(String(e))); }}>
                     <Music2 size={21}/><span><strong>{s.title || s.fileName}</strong><small>{s.importedMetadata.artistNames?.join('、') || s.fileName}</small></span><ChevronRight size={17}/></button>)}</div>
             {p.song && !p.stage && <footer><button className="ios-now" onClick={p.openStage}><strong>{p.song.name}</strong><small>正在播放 · 查看歌词</small></button>{playButton}</footer>}

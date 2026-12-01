@@ -18,13 +18,77 @@ on:
         description: 覆盖 CFBundleVersion，同 app id 覆盖安装用
         required: false
         default: ''
+      scan_tests:
+        description: 是否顺带跑整目录扫描的模拟器单测
+        type: boolean
+        required: false
+        default: true
   push:
     branches: [codex/device-ipa-handoff]
 permissions:
   contents: read
 jobs:
+  scan-tests:
+    if: github.event_name == 'push' || inputs.scan_tests
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      UPSTREAM_SHA: a82d000d077e4731427bff895db5dc6b3c3c8c7b
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: 装依赖并重建工程条目
+        run: |
+          npm ci
+          node scripts/ios-add-native.mjs
+          node scripts/ios-add-tests.mjs
+      - name: 取上游 Web 检出（固定提交）
+        run: |
+          git clone --depth 1 https://github.com/chthollyphile/folia-major "$RUNNER_TEMP/folia-web-reference"
+          git -C "$RUNNER_TEMP/folia-web-reference" fetch --depth 1 origin "$UPSTREAM_SHA"
+          git -C "$RUNNER_TEMP/folia-web-reference" checkout "$UPSTREAM_SHA"
+          npm --prefix "$RUNNER_TEMP/folia-web-reference" ci
+      - name: 构建 Web 产物并同步进容器
+        env:
+          FOLIA_WEB_REF: ${{ runner.temp }}/folia-web-reference
+        run: node scripts/build-web.mjs
+      - name: 跑整目录扫描单测
+        run: |
+          set -eo pipefail
+          mkdir -p docs/handoff/ios-scan-tests
+          node scripts/ios-sim-list.mjs --out docs/handoff/ios-scan-tests/sim-devices.json
+          SIM_UDID=$(node -e 'const r=require("fs").readFileSync("docs/handoff/ios-scan-tests/sim-devices.json","utf8");const p=JSON.parse(r).chosen.iphone;if(!p)throw new Error("没有 iPhone 模拟器");console.log(p.udid)')
+          echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
+          xcodebuild test \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -only-testing:AppTests/DirectoryScanTests \
+            -derivedDataPath ios/App/build-scan \
+            -resultBundlePath docs/handoff/ios-scan-tests/DirectoryScanTests.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee docs/handoff/ios-scan-tests/test.log | tail -40
+          grep -E "Test Suite 'DirectoryScanTests' passed|Executed [0-9]+ tests" docs/handoff/ios-scan-tests/test.log || {
+            echo '扫描单测失败（前 30 条错误）:'
+            grep -n 'error:' docs/handoff/ios-scan-tests/test.log | head -30 || true
+            exit 1
+          }
+      - name: 失败时也留证据
+        if: always()
+        run: ls -1 docs/handoff/ios-scan-tests || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-scan-tests
+          path: docs/handoff/ios-scan-tests/
+          if-no-files-found: warn
   device-upstream:
-    if: github.event_name != 'workflow_dispatch' || inputs.layout == 'upstream'
+    needs: scan-tests
+    if: (github.event_name != 'workflow_dispatch' || inputs.layout == 'upstream') && (needs.scan-tests.result == 'success' || needs.scan-tests.result == 'skipped')
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -43,7 +107,8 @@ jobs:
           path: dist/*.ipa
           if-no-files-found: error
   device-sonnet:
-    if: github.event_name != 'workflow_dispatch' || inputs.layout == 'sonnet'
+    needs: scan-tests
+    if: (github.event_name != 'workflow_dispatch' || inputs.layout == 'sonnet') && (needs.scan-tests.result == 'success' || needs.scan-tests.result == 'skipped')
     runs-on: macos-15
     timeout-minutes: 60
     env:
