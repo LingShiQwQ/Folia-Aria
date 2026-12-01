@@ -45,6 +45,13 @@
 - 注意：`VITE_FOLIA_FIXTURE=1`（调试台包）会把 `mobileDevice` 折成常量假，整个 IosMusic 首页连带 Scrubber 被摇掉，产物里查不到 `ios-scrubber`。判断埋点是否进包要用真机开关 `VITE_FOLIA_FIXTURE=0`。
 - Sonnet 预览布局里没有 IosMusic 首页，松手基准那条线取不到，读 `提交→seeking→seeked→playing` 各段即可；上游进度条的松手与提交在同一次事件里，差值本来就近乎为零。
 
+## 已随包发布（run 46730305355，head `edb7d79`）
+
+- 旧布局包 `dist/Folia-unsigned.ipa`：`Payload/App.app/public/assets/bootstrap-BZJyvjEF.js` 有 `ios-scrubber` 与 `__foliaSeekCommit`，`assets/seekTrace-DTYwMUi7.js` 有 `folia-seek` 与 `__foliaSeekRelease` —— 松手基准在这包里取得全，优先用它读数。
+- 预览包 `dist/Folia-sonnet-preview.ipa`：`assets/bootstrap-BXJR4g_j.js` 有 `__foliaSeekCommit`，`assets/iosAudioBridge-CAqoGLny.js` 有 `folia-seek`（预览布局没有 IosMusic 首页，只有 `提交→…` 各段）。
+- 两包 `Info.plist` 均为 `top.izuna.folia.ios`、`UIBackgroundModes: [audio]`、`UIDeviceFamily: [1,2]`、`MinimumOSVersion: 16.0`，锁屏与后台续播的前提条件在包里是齐的。
+- 读法：设备用 USB 连 Mac，Console.app 搜 `folia-seek`（原生侧 `FoliaAudio.trace` 把它 NSLog 成 `[folia-seek] #…`）。没有 Mac 可连时，在浏览器里跑 `window.__foliaSeekDump()` 把文本贴回来。
+
 ## 仍需真机读数
 
 1. 真机松手一次，把 Console.app 里 `[folia-seek]` 的几行发回来（含汇总行），据此确定修哪一环。

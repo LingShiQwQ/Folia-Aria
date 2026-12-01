@@ -94,7 +94,9 @@ jobs:
     env:
       FOLIA_IOS_LAYOUT: upstream
       FOLIA_IPA_NAME: ${{ inputs.ipa_name }}
-      FOLIA_IPA_BUILD: ${{ inputs.build_number }}
+      # 两个布局用同一个构建号（默认取本次 run 序号）：构建号不同会让后装的那包被当成降级，
+      # A/B 与回退就得分开卸载。区分靠包名和 SOURCE.txt 的 Layout 行。
+      FOLIA_IPA_BUILD: ${{ inputs.build_number != '' && inputs.build_number || github.run_number }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -114,7 +116,7 @@ jobs:
     env:
       FOLIA_IOS_LAYOUT: sonnet
       FOLIA_IPA_NAME: ${{ inputs.ipa_name != '' && inputs.ipa_name || 'Folia-sonnet-preview.ipa' }}
-      FOLIA_IPA_BUILD: ${{ inputs.build_number != '' && inputs.build_number || '3' }}
+      FOLIA_IPA_BUILD: ${{ inputs.build_number != '' && inputs.build_number || github.run_number }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

@@ -13,7 +13,7 @@
 - `ios/App/App/FoliaLocal.swift` 新增插件方法 `pickFolder`：`UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)` + `startAccessingSecurityScopedResource()`；扫描放在 `DispatchQueue.global(qos: .userInitiated)`，回到主线程 resolve，避免整库时长探测卡住界面。返回 `{cancelled, root, scanned, copied, directories, truncated, tracks, failures}`。
 - `ios/App/App/FoliaDirectoryScan.swift`（新增，只依赖 AVFoundation/Foundation/UniformTypeIdentifiers，因此能同时编进 App 与 AppTests）：
   - 身份：`stableId(rootName:relativePath:)` = FNV-1a 64 位散列 → `dir-%016x`。同一首歌重复扫描得到同一个 `LocalSong.id`，播放队列引用因此存活。
-  - 遍历：自己写的 DFS（`contentsOfDirectory(at:includingPropertiesForKeys:options:[.skipsHiddenKeys])`）。不用 `FileManager.enumerator`，它会跟进符号链接目录导致重复计数；符号链接用 `lstat` 判定（`URL.resourceValues` 已经把链接解析掉，`canonicalPathKey` 在 macOS 临时目录下还会因 `/var` → `/private/var` 误判）。
+  - 遍历：自己写的 DFS（`contentsOfDirectory(at:includingPropertiesForKeys:options:[])` + 显式按名字跳过 `.` 开头的隐藏项）。不用 `FileManager.enumerator`，它会跟进符号链接目录导致重复计数；符号链接用 `lstat` 判定（`URL.resourceValues` 已经把链接解析掉，`canonicalPathKey` 在 macOS 临时目录下还会因 `/var` → `/private/var` 误判）。
   - 配对：`.lrc` 只在同一目录内按文件名（小写化）配对，两个专辑各有一首《Intro》各自使用本目录的 `Intro.lrc`，不跨目录串词。
   - 副本：音频与歌词复制到沙盒 `Documents/FoliaLibrary/<id>.<ext>`，先删同名旧文件；记录里同时保留 `sourceSize` / `sourceModifiedAt` / `relativePath` / `rootName`，供后续增量同步与失败报告使用。
   - 上限：单次 2000 个音频，超出时按相对路径排序取前 2000（保证每次导入的是同一批），`truncated=true` 并在 `failures` 里给出说明行。读大小、改期、时长失败的文件逐个记 `{file, error}`，不整批失败。
@@ -48,4 +48,11 @@
 - `:164:23: error: value of type '[FileAttributeKey : Any]' has no member 'type'`
 
 已修：溢出乘改用 `hash &* 0x1000_0000_01b3` 并把 id 格式写成 `%016llx`（`%016x` 配 UInt64 可变参数不对）；列目录用 `options: []` 加显式按名字过滤隐藏项（`skipsHiddenKeys` 是 `URLDirectoryOptions` 的成员，不是 `FileManager.DirectoryEnumerationOptions`）；属性字典按 `attrs?[.type] as? FileAttributeType` 取。这些 API 差异只有真编译才有，Windows 侧看不到，所以扫描单测 job 挡出包这条保留。
+
+## CI 第二轮结果（run 46730305355，head `edb7d79`，三个 job 全绿）
+
+- `scan-tests`：模拟器上 `Test Suite 'DirectoryScanTests' passed`，`Executed 4 tests, with 0 failures (0 unexpected) in 37.845 seconds`，`** TEST SUCCEEDED **`；原始日志 `docs/handoff/ci-run-46730305355/test.log`，设备清单 `sim-devices.json`。稳定 id、同目录配对、重复扫描保身份、符号链接不重复计入四条都在真机上验过了。
+- `device-upstream` 与 `device-sonnet` 都因此跑起来并 success，两包里确实带着目录导入：预览包 `assets/localMusicService-DsPdRkQe.js` 有 `pickFolder`、`assets/bootstrap-BXJR4g_j.js` 有「导入目录」；旧布局包 `assets/seekTrace-DTYwMUi7.js` 有 `pickFolder`、`assets/bootstrap-BZJyvjEF.js` 有「导入目录」。也就是说真机点「导入目录」这条路径在包里是活的，剩下的就是负责人手感。
+- 构建号规则同日改了：两个 job 的 `FOLIA_IPA_BUILD` 默认都取 `github.run_number`，两包同号（见 `docs/handoff/sonnet-preview-round.md`）。这一版仍是 3／2，从下一次推送起同号。
+
 
