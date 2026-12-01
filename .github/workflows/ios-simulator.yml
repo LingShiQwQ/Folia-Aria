@@ -143,6 +143,35 @@ jobs:
           done || true
           ls -1 "$EVIDENCE_DIR" || true
 
+      - name: 构建 Release 安装包并记录交付信息
+        if: success()
+        run: |
+          set -eo pipefail
+          xcodebuild build \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -destination "platform=iOS Simulator,id=${SIM_UDID}" \
+            -derivedDataPath ios/App/build-release \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee "$EVIDENCE_DIR/release-build-${{ matrix.label }}.log" | tail -20
+          if ! grep -q "BUILD SUCCEEDED" "$EVIDENCE_DIR/release-build-${{ matrix.label }}.log"; then
+            echo 'Release 编译错误（前 30 条）:'
+            grep -n 'error:' "$EVIDENCE_DIR/release-build-${{ matrix.label }}.log" | head -30 || true
+            exit 1
+          fi
+          APP="ios/App/build-release/Build/Products/Release-iphonesimulator/App.app"
+          {
+            echo "构建时间: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "包路径: $APP"
+            echo "包大小: $(du -sh "$APP" | cut -f1)"
+            echo "文件数: $(find "$APP" -type f | wc -l)"
+            echo '--- Info.plist 交付关键字段 ---'
+            plutil -p "$APP/Info.plist" | grep -E 'CFBundleIdentifier|CFBundleShortVersionString|CFBundleVersion|UIBackgroundModes|audio|UIRequiresFullScreen|UISupportedInterfaceOrientations|UIApplicationSupportsMultipleScenes' || true
+          } > "$EVIDENCE_DIR/release-info-${{ matrix.label }}.txt"
+          cat "$EVIDENCE_DIR/release-info-${{ matrix.label }}.txt"
+
       - name: 采集模拟器里的应用日志
         if: always()
         run: |

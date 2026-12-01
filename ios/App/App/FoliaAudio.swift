@@ -31,8 +31,10 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     static let interruptionEvent = "folia-audio-interruption"
 
     private var commandsInstalled = false
-    private var interruptionObserver: NSObject?
-    private var routeChangeObserver: NSObject?
+    private var interruptionObserver: NSObjectProtocol?
+    private var routeChangeObserver: NSObjectProtocol?
+    /// `AVAudioSession` 不公开 `isActive`，自己记一份激活状态，另用 `isCanPlayOrRecord` 做旁证。
+    private var sessionActive = false
     private var lastInterruption = "none"
     private var lastNowPlaying: [String: Any] = [:]
     private var startedAt = Date()
@@ -50,6 +52,7 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         installCommands()
         installObservers()
+        sessionActive = true
         startedAt = Date()
         call.resolve(statusPayload())
     }
@@ -88,11 +91,12 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         lastNowPlaying = [:]
         do {
-            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnEnd)
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         } catch {
             call.resolve(["ok": false, "error": error.localizedDescription])
             return
         }
+        sessionActive = false
         call.resolve(statusPayload())
     }
 
@@ -116,7 +120,8 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         let session = AVAudioSession.sharedInstance()
         var payload: [String: Any] = [
             "category": session.category.rawValue,
-            "active": session.isActive,
+            "active": sessionActive,
+            "canPlayOrRecord": session.isCanPlayOrRecord,
             "sampleRate": session.sampleRate,
             "commandsInstalled": commandsInstalled,
             "interrupted": lastInterruption,
@@ -133,7 +138,7 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func installCommands() {
         guard !commandsInstalled else { return }
-        let center = MPRemoteCommandCenter.default()
+        let center = MPRemoteCommandCenter.shared()
         center.playCommand.isEnabled = true
         center.playCommand.addTarget { [weak self] _ in
             self?.dispatch("play", nil)
@@ -188,15 +193,15 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
                 queue: .main
             ) { [weak self] notice in
                 guard let self = self else { return }
-                let raw = notice.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-                let type = raw.flatMap { AVAudioSession.InterruptionType(rawValue: $0) } ?? .unknown
-                switch type {
-                case .began:
+                let rawType = (notice.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.intValue ?? 0
+                switch rawType {
+                case 1: // AVAudioSessionInterruptionTypeBegan
+                    self.sessionActive = false
                     self.lastInterruption = "began"
                     self.notifyListeners(FoliaAudioPlugin.interruptionEvent, data: ["type": "began"])
-                case .ended:
-                    let rawOptions = notice.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
-                    let shouldResume = rawOptions.map { AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume) } ?? false
+                case 2: // AVAudioSessionInterruptionTypeEnded
+                    let rawOptions = (notice.userInfo?[AVAudioSessionInterruptionOptionKey] as? NSNumber)?.intValue ?? 0
+                    let shouldResume = (rawOptions & 1) != 0 // AVAudioSessionInterruptionOptionShouldResume
                     self.lastInterruption = shouldResume ? "ended-should-resume" : "ended"
                     self.notifyListeners(FoliaAudioPlugin.interruptionEvent, data: ["type": "ended", "shouldResume": shouldResume])
                 default:
