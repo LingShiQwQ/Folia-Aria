@@ -48,6 +48,7 @@ let tagSeq = 0;
 let active: SeekTrace | null = null;
 let lastRelease: { t: number; target: number; source: string } | null = null;
 let finishTimer: number | null = null;
+let progressFrame: number | null = null;
 
 function holder(): { log: SeekTrace[]; lines: string[] } {
     const win = window as unknown as { __foliaSeekLog?: SeekTrace[]; __foliaSeekLines?: string[] };
@@ -127,7 +128,8 @@ function summary(trace: SeekTrace): string {
     if (seeked === null) parts.push('未见 seeked');
     const progress = delta(trace, 'progress');
     if (progress === null) parts.push('未见推进');
-    return `#${trace.id} ${trace.source} target=${trace.target.toFixed(2)} src=${trace.srcKind} tag=${trace.audioTag} ready=${trace.readyAtCommit} paused=${trace.pausedAtCommit} dur=${trace.duration.toFixed(1)} bufferedNear=${trace.bufferedNear} audios=${trace.audioInventory} || ${parts.join(' ') || '只有提交'}`;
+    const from = trace.entries.find(entry => entry.phase === 'commit')?.pos;
+    return `#${trace.id} ${trace.source} from=${from?.toFixed(2) ?? '?'} target=${trace.target.toFixed(2)} src=${trace.srcKind} tag=${trace.audioTag} ready=${trace.readyAtCommit} paused=${trace.pausedAtCommit} dur=${trace.duration.toFixed(1)} bufferedNear=${trace.bufferedNear} audios=${trace.audioInventory} || ${parts.join(' ') || '只有提交'}`;
 }
 
 function finish(trace: SeekTrace, phase: SeekPhase, note?: string): void {
@@ -136,6 +138,10 @@ function finish(trace: SeekTrace, phase: SeekPhase, note?: string): void {
     if (finishTimer !== null) {
         window.clearTimeout(finishTimer);
         finishTimer = null;
+    }
+    if (progressFrame !== null) {
+        window.cancelAnimationFrame(progressFrame);
+        progressFrame = null;
     }
     if (phase === 'timeout' || phase === 'superseded') trace.entries.push({ phase, t: performance.now(), pos: null, note });
     emit(summary(trace) + (phase === 'superseded' ? ' 被下一次跳转取代' : phase === 'timeout' ? ' 计时超时' : ''));
@@ -147,7 +153,11 @@ export function markSeekRelease(source: string, target: number, t = performance.
     const release = { t, target, source };
     lastRelease = release;
     // The local deck write is synchronous. Do not attribute a later lyric/remote seek to this touch.
-    queueMicrotask(() => { if (lastRelease === release) lastRelease = null; });
+    queueMicrotask(() => {
+        if (lastRelease !== release) return;
+        lastRelease = null;
+        emit(`松手 source=${source} target=${target.toFixed(2)} 未提交到 HTML 音轨`);
+    });
 }
 
 /** 提交跳转：JS 真正把 currentTime 写下去的那一行之前调用。 */
@@ -173,15 +183,28 @@ export function markSeekCommit(source: string, target: number, audio: HTMLAudioE
         finished: false,
     };
     active = trace;
-    if (release) trace.entries.push({ phase: 'release', t: release.t, pos: target, note: release.source });
+    if (release) {
+        trace.entries.push({ phase: 'release', t: release.t, pos: target, note: release.source });
+        emit(`#${trace.id} 松手 source=${release.source} target=${target.toFixed(2)}`);
+    }
     trace.entries.push({ phase: 'commit', t: now, pos: audio.currentTime, note: source });
     const { log } = holder();
     log.push(trace);
     if (log.length > 12) log.shift();
-    emit(`#${trace.id} 提交跳转 source=${source} target=${target.toFixed(2)} 音轨=${trace.audioTag} src=${trace.srcKind} ready=${trace.readyAtCommit} paused=${trace.pausedAtCommit} 缓冲含目标=${trace.bufferedNear} 全部音轨=${trace.audioInventory}`);
+    emit(`#${trace.id} 提交跳转 source=${source} from=${audio.currentTime.toFixed(2)} target=${target.toFixed(2)} 音轨=${trace.audioTag} src=${trace.srcKind} ready=${trace.readyAtCommit} paused=${trace.pausedAtCommit} 缓冲含目标=${trace.bufferedNear}`);
     if (finishTimer !== null) window.clearTimeout(finishTimer);
     // 10 秒还没恢复播放就收尾，避免 trace 永远挂着。
     finishTimer = window.setTimeout(() => finish(trace, 'timeout', '10 秒内没等到恢复播放'), 10000);
+}
+
+function sampleSeekProgress(trace: SeekTrace, audio: HTMLAudioElement): void {
+    if (trace.finished || progressFrame !== null || !window.requestAnimationFrame) return;
+    progressFrame = window.requestAnimationFrame(() => {
+        progressFrame = null;
+        if (trace.finished) return;
+        observe('progress', audio);
+        sampleSeekProgress(trace, audio);
+    });
 }
 
 function observe(phase: SeekPhase, audio: HTMLAudioElement): void {
@@ -197,6 +220,7 @@ function observe(phase: SeekPhase, audio: HTMLAudioElement): void {
     const commit = Math.round(trace.commitAt - trace.start);
     emit(`#${trace.id} ${phase} +${Math.round(performance.now() - trace.start)}ms（提交后 ${Math.round(performance.now() - trace.commitAt)}ms）pos=${audio.currentTime.toFixed(2)} src=${audioKind(audio)} ready=${audio.readyState} paused=${audio.paused} 松手基准=${commit}ms`);
     if (phase === 'progress' || (phase === 'seeked' && audio.paused && trace.source === 'remote')) finish(trace, phase);
+    else if (phase === 'seeked') sampleSeekProgress(trace, audio);
 }
 
 /** 人类可读的最近读数，负责人真机上可在调试台里读。 */

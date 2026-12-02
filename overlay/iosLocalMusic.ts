@@ -53,6 +53,7 @@ export interface FoliaLibraryFile {
 interface FoliaLocalPlugin {
     pickAudio?: (options?: { expectedRootName?: string }) => Promise<FoliaPickResult>;
     pickFolder?: (options?: { sourceID?: string }) => Promise<FoliaFolderResult>;
+    trace?: (options: { line: string }) => Promise<void>;
     readFile?: (options: { ref: string }) => Promise<{ ref: string; data: string; size: number }>;
     writeMatch?: (options: { id: string; fileName: string; metadata?: string; lyrics?: string; cover?: string; ext?: string }) => Promise<void>;
     listLibrary?: () => Promise<{ files: FoliaLibraryFile[] }>;
@@ -64,6 +65,7 @@ const LOG_PREFIX = '[folia-ios-local]';
 const LOG_LIMIT = 60;
 
 function nativePlugin(): FoliaLocalPlugin | null {
+    if (typeof window === 'undefined') return null;
     const holder = (window as unknown as { Capacitor?: { Plugins?: Record<string, unknown> } }).Capacitor;
     const plugin = holder?.Plugins?.FoliaLocal as FoliaLocalPlugin | undefined;
     return plugin ?? null;
@@ -72,6 +74,12 @@ function nativePlugin(): FoliaLocalPlugin | null {
 /** 只在真的注入过原生插件时成立；Windows 浏览器验证时由测试代码注入同名假插件。 */
 export function isIosNativeRuntime(): boolean {
     return nativePlugin() !== null;
+}
+
+export function traceIosLifecycle(message: string): void {
+    const line = `page=${Math.round(performance.timeOrigin)} ${message}`;
+    console.log(`[folia-lifecycle] ${line}`);
+    void nativePlugin()?.trace?.({ line }).catch(() => undefined);
 }
 
 /** 步骤日志同时进控制台和 window 数组，供自动化断言导入到底走到哪一步。 */

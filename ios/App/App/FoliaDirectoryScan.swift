@@ -191,7 +191,9 @@ enum FoliaDirectoryScanner {
             record["title"] = item.stem
             record["addedAt"] = Date().timeIntervalSince1970 * 1000
             let download = try? item.url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey])
-            record["duration"] = download?.ubiquitousItemDownloadingStatus == .notDownloaded ? 0 : durationMilliseconds(of: item.url)
+            record["duration"] = download?.ubiquitousItemDownloadingStatus == .notDownloaded ? 0 : autoreleasepool {
+                durationMilliseconds(of: item.url)
+            }
 
             // 歌词只认同一个目录里的同名 .lrc。
             let key = lyricKey(directory: item.url.deletingLastPathComponent().path, stem: item.stem)

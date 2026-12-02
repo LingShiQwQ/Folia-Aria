@@ -19,8 +19,7 @@ const DIST = path.join(REF, 'dist');
 const OUT = path.join(REPO, 'app', 'web');
 const noSync = process.argv.includes('--no-sync');
 const fixtureMode = process.env.VITE_FOLIA_FIXTURE ?? '1';
-// 移动样式布局开关：upstream（默认，沿用现有 IosMusic 首页）或 sonnet
-// （首屏直接进上游曲库，套用 Sonnet 提交的移动密度与安全区做法）。
+// 两种布局共用上游曲库和播放舞台，Sonnet 预览另加移动密度与安全区样式。
 // 只影响构建产物，运行时由 VITE_FOLIA_IOS_LAYOUT 决定。
 const iosLayout = (process.env.FOLIA_IOS_LAYOUT ?? 'upstream').trim().toLowerCase();
 if (iosLayout !== 'upstream' && iosLayout !== 'sonnet') {
@@ -177,8 +176,9 @@ const SERVICE_EDITS = [
         position: 'after',
         addition: [
             '// folia-ios-native:begin iOS 本地导入依赖',
-            "import { isIosNativeRuntime, pickNativeAudio, pickNativeFolder, hasNativeFolderPicker, importNativeFixture, buildNativeSong, nativeLyricText, nativeAudioUrlForRef, nativeFileForRef, removeNativeTrack, noteNativeStep } from './iosLocalMusic';",
+            "import { isIosNativeRuntime, pickNativeAudio, pickNativeFolder, hasNativeFolderPicker, importNativeFixture, buildNativeSong, nativeLyricText, nativeAudioUrlForRef, nativeFileForRef, removeNativeTrack, noteNativeStep, traceIosLifecycle } from './iosLocalMusic';",
             "import { putLocalSongs, readLocalSong, readLocalSongs } from './repositories/localSongRepository';",
+            "import { appDatabase } from './appDatabase';",
             '// folia-ios-native:end',
         ],
     },
@@ -218,7 +218,7 @@ const SERVICE_EDITS = [
             ' * 把原生侧选中的曲目写成 LocalSong 并存库。',
             ' * 容器里有 pickFolder 时走整目录扫描（递归 + 同目录配对歌词 + 稳定 id），否则退回多选文件选择器。',
             ' */',
-            'export async function importIosNativeLibrary(source: \'picker\' | \'fixture\' = \'picker\', report?: (message: string) => void, sourceID?: string): Promise<LocalSong[]> {',
+            'export async function importIosNativeLibrary(source: \'picker\' | \'fixture\' = \'picker\', report?: (message: string, failed: boolean) => void, sourceID?: string): Promise<LocalSong[]> {',
             '    const folderMode = source !== \'fixture\' && hasNativeFolderPicker();',
             '    const result = source === \'fixture\' ? await importNativeFixture() : folderMode ? await pickNativeFolder(sourceID) : await pickNativeAudio();',
             '    if (result.cancelled) {',
@@ -226,10 +226,11 @@ const SERVICE_EDITS = [
             '        return [];',
             '    }',
             '    if (result.tracks.length === 0) {',
-            '        report?.(result.failures[0] ? `${result.failures[0].file}：${result.failures[0].error}` : folderMode ? "这个目录里没有能读的音频文件。" : "请选择音频文件，歌词可以和音频一起导入。");',
+            '        report?.(result.failures[0] ? `${result.failures[0].file}：${result.failures[0].error}` : folderMode ? "这个目录里没有能读的音频文件。" : "请选择音频文件，歌词可以和音频一起导入。", true);',
             '        noteNativeStep(`${source}:没拿到可导入的音频`);',
             '        return [];',
             '    }',
+            '    traceIosLifecycle(`folder:index-start tracks=${result.tracks.length}`);',
             '    const existing = await readLocalSongs();',
             '    const byId = new Map(existing.map((song) => [song.id, song] as const));',
             '    const knownRefs = new Set(existing.map((song) => song.nativeAudioRef).filter(Boolean));',
@@ -244,20 +245,31 @@ const SERVICE_EDITS = [
             '        }',
             '        const fresh = buildNativeSong(track, extractMetadataFromFilename(track.fileName));',
             '        if (track.lyricRef) {',
-            '            const lyric = await nativeLyricText(track.lyricRef);',
-            '            if (lyric) {',
-            '                fresh.hasLocalLyrics = true;',
-            '                fresh.localLyricsContent = lyric;',
-            '                fresh.localLyricsOrigin = \'sidecar\';',
-            '                noteNativeStep(`${source}:歌词 ${track.relativePath || track.fileName} ${lyric.length} 字符`);',
+            '            try {',
+            '                const lyric = await nativeLyricText(track.lyricRef);',
+            '                if (lyric) {',
+            '                    fresh.hasLocalLyrics = true;',
+            '                    fresh.localLyricsContent = lyric;',
+            '                    fresh.localLyricsOrigin = \'sidecar\';',
+            '                    noteNativeStep(`${source}:歌词 ${track.relativePath || track.fileName} ${lyric.length} 字符`);',
+            '                }',
+            '            } catch (error) {',
+            '                result.failures.push({ file: track.relativePath || track.fileName, error: `读取歌词失败：${String(error)}` });',
+            '                fresh.nativeLyricRef = prior?.nativeLyricRef ?? fresh.nativeLyricRef;',
+            '                fresh.hasLocalLyrics = prior?.hasLocalLyrics ?? false;',
+            '                fresh.localLyricsContent = prior?.localLyricsContent;',
+            '                fresh.localLyricsOrigin = prior?.localLyricsOrigin;',
             '            }',
             '        }',
             '        if (prior) updated.push(mergeIosNativeSong(prior, fresh));',
             '        else added.push(fresh);',
             '    }',
-            '    if (added.length > 0) await putLocalSongs(added);',
-            '    if (updated.length > 0) await putLocalSongs(updated);',
-            '    if (added.length > 0 || updated.length > 0) notifyLocalMusicUpdated();',
+            '    const changed = [...added, ...updated];',
+            '    if (changed.length > 0) {',
+            '        await appDatabase.transaction("rw", appDatabase.local_music, () => putLocalSongs(changed));',
+            '        notifyLocalMusicUpdated();',
+            '    }',
+            '    traceIosLifecycle(`folder:index-finish added=${added.length} updated=${updated.length} failures=${result.failures.length}`);',
             '    noteNativeStep(`${source}:入库 新增 ${added.length} 首 / 更新 ${updated.length} 首`);',
             '    const parts: string[] = [];',
             '    if (added.length) parts.push(`新增 ${added.length} 首`);',
@@ -265,8 +277,8 @@ const SERVICE_EDITS = [
             '    if (!parts.length) parts.push("曲库没有变化");',
             '    if (\'truncated\' in result && result.truncated) parts.push("音频超过单次上限，只导入了一部分");',
             '    if (result.failures.length) parts.push(`${result.failures.length} 个文件失败：${result.failures[0].file} ${result.failures[0].error}`);',
-            '    report?.(parts.join("；"));',
-            '    return [...added, ...updated];',
+            '    report?.(parts.join("；"), result.failures.length > 0);',
+            '    return changed;',
             '}',
             '',
             'async function iosAudioUrlForSong(song: LocalSong): Promise<string | null> {',
@@ -288,7 +300,7 @@ const SERVICE_EDITS = [
         addition: [
             '    // folia-ios-native:begin iOS 没有 File System Access API，直接走系统文件选择器',
             '    if (isIosNativeRuntime()) {',
-            '        return runLocalFolderMutation(() => expectedRootName ? rescanIosFolder(expectedRootName) : importIosNativeLibrary(\'picker\'));',
+            '        return runLocalFolderMutation(() => expectedRootName ? rescanIosFolder(expectedRootName) : importIosNativeLibrary(\'picker\', report));',
             '    }',
             '    // folia-ios-native:end',
         ],
@@ -414,7 +426,8 @@ const progressBar = 'src/components/ProgressBar.tsx';
 const progressSource = fs.readFileSync(path.join(REF, progressBar), 'utf8');
 fs.writeFileSync(path.join(REF, progressBar),
     "import { createRangeSeekGesture } from '../services/rangeSeek';\n" +
-    "import { markSeekRelease } from '../services/seekTrace';\n" + progressSource);
+    "import { markSeekRelease } from '../services/seekTrace';\n" +
+    "import { isIosNativeRuntime } from '../services/iosLocalMusic';\n" + progressSource);
 replaceMobileAnchor(progressBar, '    const isDraggingRef = useRef(false);', `    const isDraggingRef = useRef(false);
     const gesture = useRef(createRangeSeekGesture()).current;
     const commitRange = (value: number, releasedAt?: number) => {
@@ -426,10 +439,9 @@ replaceMobileAnchor(progressBar, '        isDraggingRef.current = true;', '     
 replaceMobileAnchor(progressBar, '        onSeek(value);\n        onSeekEnd?.();', '        gesture.release(value, commitRange);\n        onSeekEnd?.();');
 replaceMobileAnchor(progressBar, '    const handleSeekCancel = () => {', '    const handleSeekCancel = () => {\n        gesture.reset();');
 replaceMobileAnchor(progressBar, '                    onPointerDown={handleSeekStart}', '                    onKeyDown={() => gesture.reset()}\n                    onPointerDown={handleSeekStart}');
+replaceMobileAnchor(progressBar, '                    onPointerCancel={handleSeekCancel}',
+    "                    onPointerCancel={handleSeekCancel}\n                    style={isIosNativeRuntime() ? { touchAction: 'none' } : undefined}");
 
-for (const name of ['IosMusic.tsx', 'iosMusic.css']) {
-    fs.copyFileSync(path.join(REPO, 'overlay', name), path.join(REF, 'src', name));
-}
 if (sonnetLayout) fs.copyFileSync(path.join(REPO, 'overlay', 'iosSonnet.css'), path.join(REF, 'src', 'iosSonnet.css'));
 else fs.rmSync(path.join(REF, 'src', 'iosSonnet.css'), { force: true });
 function replaceMobileAnchor(file, before, after) {
@@ -448,28 +460,163 @@ replaceMobileAnchor(catalog, '    return restored;\n  },\n);',
     '    return restored;\n  },\n).then(song => { exportIosMatch(song); return song; });');
 replaceMobileAnchor('src/services/localLibraryAvailability.ts', '  if (window.electron)',
     '  if ((window as Window & { Capacitor?: { Plugins?: { FoliaLocal?: { pickAudio?: unknown } } } }).Capacitor?.Plugins?.FoliaLocal?.pickAudio) return { supported: true, reason: null };\n  if (window.electron)');
-replaceMobileAnchor('src/App.tsx', 'export default function App() {', `import IosMusic from './IosMusic';
-export default function App() {
-    // sonnet 预览模式：首屏直接进上游曲库，播放条与返回路径都走上游那套；IosMusic 首页只在默认布局里出现。
-    const iosSonnetPreview = import.meta.env.VITE_FOLIA_IOS_LAYOUT === 'sonnet';
-    const mobileDevice = !iosSonnetPreview && import.meta.env.VITE_FOLIA_FIXTURE !== '1' && (window as Window & { Capacitor?: { getPlatform?: () => string } }).Capacitor?.getPlatform?.() === 'ios';
-    const [fullInterface, setFullInterface] = useState(false);`);
-replaceMobileAnchor('src/App.tsx', '            <WallToolsDockHost host={wallToolsHost}>', `            {mobileDevice && !fullInterface ? (
-                <IosMusic songs={localSongs} song={displaySong} playing={displayPlayerState === PlayerState.PLAYING}
-                    stage={currentView === 'player' && !!displaySong} duration={displayDuration}
-                    refresh={loadLocalSongs} play={async song => {
-                        await onPlayLocalSong(song, localSongs, { shouldNavigateToPlayer: false });
-                        const active = usePlaybackStore.getState().currentSong;
-                        if (isLocalPlaybackSong(active) && active.localRef.songId === song.id) navigateToPlayer();
-                        else if (!active || !isLocalPlaybackSong(active)) throw new Error('未能打开这首歌，请确认文件可读。');
-                    }} openLibrary={navigateToHome} openStage={navigateToPlayer} openFull={() => setFullInterface(true)}
-                    toggle={togglePlay} previous={() => { void handlePrevTrack(); }} next={() => { void handleNextTrack(); }} seek={seekMainAudio}>
-                    <SceneHost {...visualizerRendererModel} songThemePair={songThemePair} animateStyleSwitch />
-                </IosMusic>
-            ) : <>
-            {mobileDevice && <button className="ios-return" onClick={() => { setFullInterface(false); navigateToHome(); }}>返回曲库</button>}
-            <WallToolsDockHost host={wallToolsHost}>`);
-replaceMobileAnchor('src/App.tsx', '        </AppShell>', '            </>}\n        </AppShell>');
+replaceMobileAnchor('src/services/localMusicService.ts',
+    'export async function importFolder(expectedRootName?: string): Promise<LocalSong[]> {',
+    'export async function importFolder(expectedRootName?: string, report?: (message: string, failed: boolean) => void): Promise<LocalSong[]> {');
+
+const homePort = 'src/library/app/createLibraryHomePort.ts';
+replaceMobileAnchor(homePort, "import i18n from '../../i18n/config';", `import i18n from '../../i18n/config';
+import { isIosNativeRuntime, traceIosLifecycle } from '../../services/iosLocalMusic';
+import { readLocalSongs } from '../../services/repositories/localSongRepository';
+import { sortLocalFolderSongs } from '../../utils/localSongSorting';
+import { currentTime } from '../../stores/motionSignals';
+import { usePlaybackStore } from '../../stores/usePlaybackStore';
+import { LOCAL_ALL_SONGS_ID } from '../core/home/localHomeModel';
+import type { LibraryCollectionDescriptor } from '../core/collection/collection.contract';`);
+replaceMobileAnchor(homePort, 'export const createLibraryHomePort = (getSurface: () => HomePortSurface): LibraryHomePort => {',
+    'export const createLibraryHomePort = (getSurface: () => HomePortSurface, openCollection?: (collection: LibraryCollectionDescriptor) => void): LibraryHomePort => {');
+replaceMobileAnchor(homePort, '        importFolder: async () => (await importFolder()).length,', `        importFolder: async () => {
+            if (!isIosNativeRuntime()) return (await importFolder()).length;
+            const playbackPosition = () => {
+                const { currentSong, playerState } = usePlaybackStore.getState();
+                return \`song=\${currentSong?.id ?? '-'} state=\${playerState} position=\${currentTime.get().toFixed(2)}\`;
+            };
+            traceIosLifecycle(\`folder:open-from-library \${playbackPosition()}\`);
+            try {
+                const imported = await importFolder(undefined, (text, failed) => {
+                    getSurface().onStatusMessage?.({ type: failed ? 'error' : 'success', text, durationMs: failed ? 8000 : 3000 });
+                });
+                if (imported.length > 0) {
+                    const songs = sortLocalFolderSongs(await readLocalSongs());
+                    openCollection?.(createLocalGridViewCollection({
+                        id: LOCAL_ALL_SONGS_ID,
+                        type: 'folder',
+                        name: i18n.t('localMusic.allSongs'),
+                        songs,
+                        isVirtual: true,
+                    }));
+                }
+                traceIosLifecycle(\`folder:return-to-library imported=\${imported.length} \${playbackPosition()}\`);
+                return imported.length;
+            } catch (error) {
+                traceIosLifecycle('folder:import-failed');
+                getSurface().onStatusMessage?.({
+                    type: 'error',
+                    text: error instanceof Error ? error.message : String(error),
+                    durationMs: 8000,
+                });
+                return 0;
+            }
+        },`);
+const homeResources = 'src/library/app/useLibraryHomeResources.ts';
+replaceMobileAnchor(homeResources, "import { createLibraryHomePort } from './createLibraryHomePort';",
+    "import { createLibraryHomePort } from './createLibraryHomePort';\nimport type { LibraryCollectionDescriptor } from '../core/collection/collection.contract';");
+replaceMobileAnchor(homeResources, '        active = true,', '        active = true,\n        openCollection,');
+replaceMobileAnchor(homeResources, '        active?: boolean;', '        active?: boolean;\n        openCollection?: (collection: LibraryCollectionDescriptor) => void;');
+replaceMobileAnchor(homeResources, '    surfaceRef.current = surface;', '    surfaceRef.current = surface;\n    const openCollectionRef = useRef(openCollection);\n    openCollectionRef.current = openCollection;');
+replaceMobileAnchor(homeResources, 'createLibraryHomePort(() => surfaceRef.current)', 'createLibraryHomePort(() => surfaceRef.current, collection => openCollectionRef.current?.(collection))');
+replaceMobileAnchor('src/components/app/Home.tsx', '{ active: !isHomeFullyHidden }', '{ active: !isHomeFullyHidden, openCollection: model.onOpenCollection }');
+replaceMobileAnchor('src/library/core/home/homeModel.contract.ts', '    importFolder(): Promise<number>;',
+    '    importFolder(): Promise<number>;\n    refreshesAfterImport?: boolean;');
+replaceMobileAnchor(homePort, '        localAvailability: () => getLocalLibraryAvailability(),',
+    '        localAvailability: () => getLocalLibraryAvailability(),\n        refreshesAfterImport: isIosNativeRuntime(),');
+const homeActions = 'src/library/core/home/libraryHomeActions.service.ts';
+replaceMobileAnchor(homeActions, 'const imported = await port.importFolder();\n                if (imported > 0) void port.refreshLocalSongs();',
+    'const imported = await port.importFolder();\n                if (imported > 0 && !port.refreshesAfterImport) void port.refreshLocalSongs();');
+
+const bravaisStage = 'src/library/suites/bravais/BravaisStage.tsx';
+replaceMobileAnchor(bravaisStage, "import { resolveCurrentLayer, useBravaisStageStore } from './bravaisStageStore';",
+    `import { resolveCurrentLayer, useBravaisStageStore } from './bravaisStageStore';
+import { isIosNativeRuntime } from '../../../services/iosLocalMusic';
+import { collectionKey } from '../../core/collection/collectionIdentity';
+import { LOCAL_ALL_SONGS_ID } from '../../core/home/localHomeModel';`);
+replaceMobileAnchor(bravaisStage, 'const BravaisStage: React.FC<LibrarySuiteStageProps> = ({',
+    "const iosSongListKey = collectionKey({ source: 'local', type: 'folder', id: LOCAL_ALL_SONGS_ID });\n\nconst BravaisStage: React.FC<LibrarySuiteStageProps> = ({");
+replaceMobileAnchor(bravaisStage, '    }, [displayRef]);\n    // 定位到墙上的一份', `    }, [displayRef]);
+    const showIosSongList = isIosNativeRuntime() && owned && display?.layer.key === iosSongListKey && display.layer.entries?.hasPanel;
+    useEffect(() => {
+        if (showIosSongList && useBravaisUiStore.getState().panelFor !== iosSongListKey) openList();
+    }, [openList, showIosSongList]);
+    // 定位到墙上的一份`);
+const bravaisList = 'src/library/suites/bravais/BravaisListPanel.tsx';
+replaceMobileAnchor(bravaisList, "import { useTranslation } from 'react-i18next';",
+    "import { useTranslation } from 'react-i18next';\nimport { isIosNativeRuntime } from '../../../services/iosLocalMusic';");
+replaceMobileAnchor(bravaisList, '    const classes = [', "    const playOnTap = isIosNativeRuntime() && item.kind === 'track';\n    const classes = [");
+replaceMobileAnchor(bravaisList, '            onClick={() => actions.locate(item.key)}\n            onDoubleClick={() => actions.play(item.key)}',
+    '            onClick={() => playOnTap ? actions.play(item.key) : actions.locate(item.key)}\n            onDoubleClick={playOnTap ? undefined : () => actions.play(item.key)}');
+const gridCollection = 'src/library/suites/grid/collection/GridView.tsx';
+replaceMobileAnchor(gridCollection, "import { SidePanelList, TrackListItem } from '../../../../components/shared/SidePanelList';",
+    `import { SidePanelList, TrackListItem } from '../../../../components/shared/SidePanelList';
+import { isIosNativeRuntime } from '../../../../services/iosLocalMusic';
+import { LOCAL_ALL_SONGS_ID } from '../../../core/home/localHomeModel';`);
+replaceMobileAnchor(gridCollection, '    const [showSidePanel, setShowSidePanel] = useState(false);',
+    "    const [showSidePanel, setShowSidePanel] = useState(() => isIosNativeRuntime() && collection?.source === 'local' && collection.id === LOCAL_ALL_SONGS_ID);");
+
+const ponderHost = 'src/components/ponder/PonderHost.tsx';
+replaceMobileAnchor(ponderHost, "import PagePonderTouchButton from './PagePonderTouchButton';",
+    "import PagePonderTouchButton from './PagePonderTouchButton';\nimport { isIosNativeRuntime } from '../../services/iosLocalMusic';");
+replaceMobileAnchor(ponderHost, '            <PagePonderTouchButton theme={theme} isDaylight={isDaylight} />',
+    '            {!isIosNativeRuntime() && <PagePonderTouchButton theme={theme} isDaylight={isDaylight} />}');
+const startupGate = 'src/hooks/useStartupExperienceGate.ts';
+replaceMobileAnchor(startupGate, "import { useCallback, useEffect, useState } from 'react';",
+    "import { useCallback, useEffect, useState } from 'react';\nimport { isIosNativeRuntime } from '../services/iosLocalMusic';");
+replaceMobileAnchor(startupGate, '        hasSeenPonder: lastSeenPonderVersion !== null,',
+    '        hasSeenPonder: isIosNativeRuntime() || lastSeenPonderVersion !== null,');
+const generalSettings = 'src/components/modal/settings/pages/GeneralPage.tsx';
+replaceMobileAnchor(generalSettings, 'export const OPTIONS: SettingsOptionDef[] = Object.values(O);',
+    'export const OPTIONS: SettingsOptionDef[] = Object.values(O).filter(option => !isIosNativeRuntime() || option !== O.ponderTouchButton);');
+replaceMobileAnchor(generalSettings, '                <Row option={O.ponderTouchButton} hint={t(\'options.ponderTouchButtonDesc\')}>',
+    '                {!isIosNativeRuntime() && <Row option={O.ponderTouchButton} hint={t(\'options.ponderTouchButtonDesc\')}>');
+replaceMobileAnchor(generalSettings, '                    <Toggle checked={ponder.showPonderTouchButton} onChange={ponder.setShowPonderTouchButton} />\n                </Row>',
+    '                    <Toggle checked={ponder.showPonderTouchButton} onChange={ponder.setShowPonderTouchButton} />\n                </Row>}');
+replaceMobileAnchor(generalSettings, "import { useTranslation } from 'react-i18next';",
+    "import { useTranslation } from 'react-i18next';\nimport { isIosNativeRuntime } from '../../../../services/iosLocalMusic';");
+const pagePonder = 'src/services/ponder/pagePonderTarget.ts';
+replaceMobileAnchor(pagePonder, 'export const readVisiblePagePonderScope = (): PagePonderScope | null => {',
+    'export const readVisiblePagePonderScope = (skipSettings = false): PagePonderScope | null => {');
+replaceMobileAnchor(pagePonder, '        const targetId = element.dataset.ponderPageScope;',
+    "        const targetId = element.dataset.ponderPageScope;\n        if (skipSettings && (targetId === 'settings-page' || targetId === 'help-page')) continue;");
+replaceMobileAnchor(pagePonder, 'export const openPonderNavigation = (): void => {',
+    `export const openPagePonderFromSettings = (): void => {
+    const target = resolvePagePonderTarget(useAppViewStore.getState().view, readVisiblePagePonderScope(true));
+    if (!target) return;
+    useSettingsModalStore.getState().closeSettings();
+    usePonderStore.getState().openPonder(target);
+};
+
+export const openPonderNavigation = (): void => {`);
+const helpPage = 'src/components/modal/settings/pages/HelpPage.tsx';
+replaceMobileAnchor(helpPage, "import { openPonderNavigation } from '../../../../services/ponder/pagePonderTarget';",
+    "import { openPagePonderFromSettings, openPonderNavigation } from '../../../../services/ponder/pagePonderTarget';\nimport { isIosNativeRuntime } from '../../../../services/iosLocalMusic';");
+replaceMobileAnchor(helpPage, '                    onClick={openPonderNavigation}\n                />', `                    onClick={openPonderNavigation}
+                />
+                {isIosNativeRuntime() && <Tile
+                    testId="help-current-page-ponder"
+                    icon={CircleHelp}
+                    title={t('ponder.openPage')}
+                    line={t('help.iosPageHint')}
+                    onClick={openPagePonderFromSettings}
+                />}`);
+const ponderBasics = 'src/components/ponder/targets/basics/ponderBasics.target.ts';
+replaceMobileAnchor(ponderBasics, "import type { PonderSceneScript, PonderTargetDefinition } from '../../../../types/ponder';",
+    "import type { PonderSceneScript, PonderStep, PonderTargetDefinition } from '../../../../types/ponder';\nimport { isIosNativeRuntime } from '../../../../services/iosLocalMusic';");
+const touchBulbSteps = `        { kind: 'highlight', id: 'markBulb', anchor: 'touchBulb', intensity: [0, 0.9], durationMs: 440, withPrevious: true },
+        {
+            kind: 'caption', id: 'touch',
+            textKey: 'ponder.captions.onboarding.touchBulb',
+            pointTo: { anchor: 'touchBulb' }, durationMs: 6200, withPrevious: true,
+        },`;
+replaceMobileAnchor(ponderBasics, touchBulbSteps, `        ...(isIosNativeRuntime() ? [
+            { kind: 'caption', id: 'touch', textKey: 'help.iosGuideLocation', pointTo: { anchor: 'page' }, durationMs: 6200, withPrevious: true },
+        ] satisfies PonderStep[] : [
+${touchBulbSteps.split('\n').map(line => '    ' + line).join('\n')}
+        ] satisfies PonderStep[]),`);
+replaceMobileAnchor('src/i18n/locales/zh-CN.ts', '    "ponderDescription": "了解 Folia 的基本操作与运行逻辑",',
+    '    "ponderDescription": "了解 Folia 的基本操作与运行逻辑",\n    "iosPageHint": "查看打开设置前所在页面的操作说明。",\n    "iosGuideLocation": "在 iPhone 或 iPad 上，打开「设置 → 帮助 → 思索当前页面」查看所在页面的操作说明。",');
+replaceMobileAnchor('src/i18n/locales/en.ts', `    "ponderDescription": "Learn Folia's basic controls and operating model",`,
+    `    "ponderDescription": "Learn Folia's basic controls and operating model",
+    "iosPageHint": "Learn how to use the page you opened Settings from.",
+    "iosGuideLocation": "On iPhone or iPad, open Settings → Help → Ponder this page for a guide to the page you were using.",`);
 for (const label of ['<title>Folia</title>', 'name="apple-mobile-web-app-title" content="Folia"', 'aria-label="Loading Folia"']) {
     replaceMobileAnchor('index.html', label, label.replace('Folia', 'Folia-Aria'));
 }
@@ -543,9 +690,11 @@ step('3/6 类型检查');
         code = error.status ?? 1;
     }
     const lines = out.split('\n').filter(Boolean);
-    const mine = lines.filter((l) => /IosMusic\.tsx|src\/App\.tsx|localLibraryAvailability|foliaIosHarness|iosLocalMusic|iosAudioBridge|seekTrace|rangeSeek|ProgressBar\.tsx|folia-ios-native|folia-ios-audio|localMusicService|types\.ts|index\.tsx/.test(l));
+    const patchedSources = new Set(git(['ls-files', '-m', '-o', '--exclude-standard', 'src']).split('\n'));
+    const mine = lines.filter(line => patchedSources.has(line.split('(')[0].replaceAll('\\', '/')));
     console.log(`  tsc 退出码 ${code}，共 ${lines.length} 行输出；本次改动相关 ${mine.length} 行`);
     for (const l of mine.slice(0, 20)) console.log(`    ${l}`);
+    if (code !== 0 && mine.length > 0) throw new Error('iOS 补丁未通过类型检查');
     if (code !== 0 && mine.length === 0) console.log('    （基线本身有报错，与本次改动无关，前 5 行：）');
     if (code !== 0 && mine.length === 0) for (const l of lines.slice(0, 5)) console.log(`    ${l}`);
     if (mine.length > 0) throw new Error(`tsc 报在本次改动的文件上，见上面 ${mine.length} 行`);

@@ -28,6 +28,7 @@ import { parseLyricsByFormat } from '../utils/lyrics/parserCore';
 import { getAudioFromLocalSong } from '../services/localMusicService';
 import { readLocalSongs } from '../services/repositories/localSongRepository';
 import { installSeekTrace, markSeekCommit } from './seekTrace';
+import { traceIosLifecycle } from './iosLocalMusic';
 
 export const COMMAND_EVENT = 'folia-remote-command';
 export const INTERRUPTION_EVENT = 'folia-audio-interruption';
@@ -275,10 +276,22 @@ export async function installIosAudioBridge(): Promise<(() => void) | null> {
         plugin.addListener(INTERRUPTION_EVENT, (payload: never) => handleInterruption(payload as FoliaInterruption)),
     ]);
     const stopSync = startNowPlayingSync();
+    const logPlayback = (event: string) => {
+        const { currentSong, playerState } = usePlaybackStore.getState();
+        const audio = playbackAudio();
+        traceIosLifecycle(`${event} song=${currentSong?.id ?? '-'} state=${playerState} position=${(audio?.currentTime ?? 0).toFixed(2)}`);
+    };
+    logPlayback('player:boot');
+    const stopPlaybackTrace = usePlaybackStore.subscribe((next, previous) => {
+        if (next.currentSong?.id !== previous.currentSong?.id || next.audioSrc !== previous.audioSrc) {
+            logPlayback(`player:source-changed hasSource=${Boolean(next.audioSrc)}`);
+        }
+    });
     probe().started = true;
     noteAudioStep(`桥已装上（mediaSession=${probe().mediaSession}）`);
     activeTeardown = () => {
         stopSync();
+        stopPlaybackTrace();
         for (const handle of handles) void handle.remove().catch(() => undefined);
         probe().started = false;
         activeTeardown = null;

@@ -36,8 +36,14 @@ test('each seek follows the addressed deck through positioning and subsequent cl
     const deck = new Audio();
     const other = new Audio();
     const handlers = {};
+    let frame;
     globalThis.HTMLAudioElement = Audio;
-    globalThis.window = { setTimeout, clearTimeout };
+    globalThis.window = {
+        setTimeout,
+        clearTimeout,
+        requestAnimationFrame: callback => { frame = callback; return 1; },
+        cancelAnimationFrame: () => { frame = undefined; },
+    };
     globalThis.document = {
         querySelectorAll: () => [other, deck],
         addEventListener: (name, fn) => (handlers[name] ??= []).push(fn),
@@ -68,8 +74,12 @@ test('each seek follows the addressed deck through positioning and subsequent cl
     now = 3030;
     deck.paused = false;
     deck.currentTime += 0.2;
-    fire('timeupdate');
+    const tick = frame;
+    frame = undefined;
+    tick();
     assert.deepEqual(current.entries.map(e => e.phase), ['release', 'commit', 'seeked', 'progress']);
     assert.equal(current.finished, true);
     assert.equal(current.entries.at(-1).t - current.entries.at(-2).t, 3000);
+    assert.match(window.__foliaSeekDump().at(-1), /from=0\.00 target=40\.00/);
+    assert.equal(frame, undefined);
 });

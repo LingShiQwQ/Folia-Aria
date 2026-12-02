@@ -36,11 +36,6 @@ html[data-folia-ios-layout='sonnet'] [data-folia-player-bar-layer='position'] {
     margin-bottom: calc(var(--folia-ios-safe-bottom) + 4px) !important;
 }
 
-/* 旧的返回曲库按钮：预览模式首屏就是上游曲库，用它自己的返回路径。 */
-html[data-folia-ios-layout='sonnet'] .ios-return {
-    display: none !important;
-}
-
 /* 预览标识：右下角小角标，让负责人一眼看出装的是哪个布局；不满意就换回上一版包。 */
 html[data-folia-ios-layout='sonnet'] body::after {
     content: 'sonnet 预览';
