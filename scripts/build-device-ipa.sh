@@ -20,6 +20,7 @@ default_ipa=Folia-Aria-unsigned.ipa
 if [[ "$ios_layout" == sonnet ]]; then default_ipa=Folia-Aria-sonnet-preview.ipa; fi
 ipa_name="${FOLIA_IPA_NAME:-$default_ipa}"
 ipa_build="${FOLIA_IPA_BUILD:-}"
+ios_audio="${FOLIA_IOS_AUDIO:-native}"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -31,7 +32,7 @@ git -C "$FOLIA_WEB_REF" checkout -q --detach FETCH_HEAD
 npm ci
 (cd "$FOLIA_WEB_REF" && npm ci)
 echo "移动样式布局: $ios_layout"
-VITE_FOLIA_FIXTURE=0 FOLIA_IOS_LAYOUT="$ios_layout" npm run web:build
+VITE_FOLIA_FIXTURE=0 FOLIA_IOS_LAYOUT="$ios_layout" FOLIA_IOS_AUDIO="$ios_audio" npm run web:build
 
 # 工程条目由脚本重建：容器重新生成后也不会漏掉原生文件与测试条目。
 node scripts/ios-add-native.mjs
@@ -53,8 +54,8 @@ echo "包内构建号: $bundled_build"
 mkdir "$work/Payload"
 ditto "$app" "$work/Payload/App.app"
 cp "$repo/LICENSE" "$work/Payload/App.app/LICENSE"
-printf 'Folia-Aria source: https://github.com/LingShiQwQ/Folia-Aria/tree/%s\nUpstream Folia: https://github.com/chthollyphile/folia-major/tree/%s\nLayout: %s\nSonnet reference: https://github.com/Folia-CE/folia-sonnet/tree/%s\nBuild version: %s\n' \
-  "$(git rev-parse HEAD)" "$(git -C "$FOLIA_WEB_REF" rev-parse HEAD)" "$ios_layout" "$sonnet_sha" "$bundled_build" > "$work/Payload/App.app/SOURCE.txt"
+printf 'Folia-Aria source: https://github.com/LingShiQwQ/Folia-Aria/tree/%s\nUpstream Folia: https://github.com/chthollyphile/folia-major/tree/%s\nLayout: %s\nLocal audio: %s\nSonnet reference: https://github.com/Folia-CE/folia-sonnet/tree/%s\nBuild version: %s\n' \
+  "$(git rev-parse HEAD)" "$(git -C "$FOLIA_WEB_REF" rev-parse HEAD)" "$ios_layout" "$ios_audio" "$sonnet_sha" "$bundled_build" > "$work/Payload/App.app/SOURCE.txt"
 (cd "$work" && /usr/bin/zip -qry package.ipa Payload)
 unzip -tq "$work/package.ipa"
 mkdir -p "$repo/dist"

@@ -4,15 +4,8 @@ import Foundation
 import MediaPlayer
 import UIKit
 
-/// 把 Web 播放接到 iOS 系统音频层：后台音频会话、锁屏/控制中心信息、遥控器命令、中断恢复。
-///
-/// 设计约束（与交接文档一致）：
-/// - `<audio>` 仍是唯一的时钟与发声源，原生层只做会话与系统信息，不复制一份播放器。
-/// - 上游 `useMediaSessionBridge` 用的是浏览器 Media Session API，WKWebView 是否把它接到
-///   `MPRemoteCommandCenter` 尚无实测结论，因此这里自己写一份锁屏信息并直接注册遥控命令；
-///   页面通过 `folia-remote-command` 事件收到命令后驱动 `<audio>`。
-/// - 真机锁屏/控制中心的交互由项目负责人手动验收；自动化只验证「命令能送到页面」这条链路
-///   （`simulateCommand` 走的是和真实命令同一个分发函数）。
+/// Hosts local AVPlayer playback and the shared iOS audio session. Web tracks
+/// continue to publish their Now Playing metadata and receive remote commands.
 @objc(FoliaAudioPlugin)
 public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "FoliaAudioPlugin"
@@ -20,6 +13,13 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "start", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "update", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "loadTrack", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "play", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "pause", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "seek", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setQueue", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setVolume", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getSnapshot", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "stop", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "status", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "simulateCommand", returnType: CAPPluginReturnPromise),
@@ -30,6 +30,7 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     static let commandEvent = "folia-remote-command"
     /// 事件名：音频会话被电话/闹钟打断或恢复。
     static let interruptionEvent = "folia-audio-interruption"
+    static let snapshotEvent = "folia-audio-snapshot"
 
     private var commandsInstalled = false
     private var interruptionObserver: NSObjectProtocol?
@@ -39,27 +40,59 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     private var lastInterruption = "none"
     private var lastNowPlaying: [String: Any] = [:]
     private var startedAt = Date()
+    private var lifecycleObservers: [NSObjectProtocol] = []
+    private var lastPublishedAt = 0.0
+    private var lastNativeState = ""
+    private var lastNativeGeneration = -1
+    private lazy var native = FoliaNativePlayback(activateSession: { [weak self] in
+        if let self { try self.activateSession() }
+    }, didChange: { [weak self] snapshot in
+        self?.publish(snapshot)
+    })
+
+    deinit {
+        let center = NotificationCenter.default
+        if let interruptionObserver { center.removeObserver(interruptionObserver) }
+        if let routeChangeObserver { center.removeObserver(routeChangeObserver) }
+        lifecycleObservers.forEach { center.removeObserver($0) }
+    }
+
+    private func activateSession() throws {
+        guard !sessionActive else { return }
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback, mode: .default, options: [])
+        try session.setActive(true, options: [])
+        sessionActive = true
+        startedAt = Date()
+    }
 
     /// 打开 `.playback` 会话并注册遥控命令。Info.plist 里必须有 `UIBackgroundModes: audio`，
     /// 否则锁屏后 `<audio>` 会被系统停掉。
     @objc func start(_ call: CAPPluginCall) {
-        let session = AVAudioSession.sharedInstance()
-        do {
-            try session.setCategory(.playback, mode: .default, options: [])
-            try session.setActive(true, options: [])
-        } catch {
-            call.reject("音频会话设置失败: \(error.localizedDescription)")
-            return
+        DispatchQueue.main.async {
+            do {
+                try self.activateSession()
+                self.installCommands()
+                self.installObservers()
+                call.resolve(self.statusPayload())
+            } catch {
+                call.reject("音频会话设置失败: \(error.localizedDescription)")
+            }
         }
-        installCommands()
-        installObservers()
-        sessionActive = true
-        startedAt = Date()
-        call.resolve(statusPayload())
     }
 
     /// 页面每次播放状态变化（起播、暂停、拖动、换曲）都推一次锁屏信息。
     @objc func update(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            self.updateWebMetadata(call)
+        }
+    }
+
+    private func updateWebMetadata(_ call: CAPPluginCall) {
+        guard native.track == nil else {
+            call.resolve(["ok": true])
+            return
+        }
         let title = call.getString("title") ?? ""
         let artist = call.getString("artist") ?? ""
         let album = call.getString("album") ?? ""
@@ -87,23 +120,95 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         call.resolve(["ok": true, "title": title, "elapsed": elapsed, "rate": rate])
     }
 
-    /// 停止时清掉锁屏信息并把会话交还给其它 app。
-    @objc func stop(_ call: CAPPluginCall) {
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        lastNowPlaying = [:]
-        do {
-            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        } catch {
-            call.resolve(["ok": false, "error": error.localizedDescription])
+    @objc func loadTrack(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            guard let options = call.options as? [String: Any],
+                  let track = FoliaPlaybackTrack(options), track.ref?.isEmpty == false else {
+                call.reject("缺少曲目或文件引用")
+                return
+            }
+            if let expected = call.getInt("adoptGeneration") {
+                // A background advance may overtake the page while it prepares lyrics.
+                // Adoption only acknowledges the exact item already sounding.
+                guard self.native.generation == expected, self.native.track?.id == track.id,
+                      self.native.track?.ref == track.ref else {
+                    call.reject("播放项已切换")
+                    return
+                }
+            } else {
+                self.installCommands()
+                self.installObservers()
+                self.native.load(track, at: call.getDouble("position") ?? 0,
+                                 autoplay: call.getBool("autoplay") ?? false, queueItemId: call.getString("queueItemId"))
+            }
+            call.resolve(self.native.snapshot())
+        }
+    }
+
+    @objc func play(_ call: CAPPluginCall) {
+        nativeCommand(call) { $0.play() }
+    }
+
+    @objc func pause(_ call: CAPPluginCall) {
+        nativeCommand(call) { $0.pause() }
+    }
+
+    @objc func seek(_ call: CAPPluginCall) {
+        guard let seconds = call.getDouble("seconds"), seconds.isFinite, let id = call.getString("requestId") else {
+            call.reject("无效的跳转请求")
             return
         }
-        sessionActive = false
-        call.resolve(statusPayload())
+        nativeCommand(call) { $0.seek(to: seconds, id: id) }
+    }
+
+    @objc func setQueue(_ call: CAPPluginCall) {
+        nativeCommand(call) { playback in
+            playback.setQueue(call.getArray("tracks", JSObject.self) ?? [], repeatOne: call.getBool("repeatOne") ?? false)
+        }
+    }
+
+    @objc func setVolume(_ call: CAPPluginCall) {
+        nativeCommand(call) { playback in
+            playback.setVolume(call.getDouble("volume") ?? 1, muted: call.getBool("muted") ?? false)
+        }
+    }
+
+    @objc func getSnapshot(_ call: CAPPluginCall) {
+        nativeCommand(call) { _ in }
+    }
+
+    private func nativeCommand(_ call: CAPPluginCall, perform: @escaping (FoliaNativePlayback) -> Void) {
+        DispatchQueue.main.async {
+            if let expected = call.getInt("generation"), expected != self.native.generation {
+                call.resolve(self.native.snapshot())
+                return
+            }
+            perform(self.native)
+            call.resolve(self.native.snapshot())
+        }
+    }
+
+    /// Stop the original-file player and yield the session if no Web track is taking over.
+    @objc func stop(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            self.native.stop()
+            self.clearNowPlaying()
+            if self.sessionActive, call.getBool("keepSession") != true {
+                do {
+                    try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                    self.sessionActive = false
+                } catch {
+                    call.reject("无法释放音频会话。\(error.localizedDescription)")
+                    return
+                }
+            }
+            call.resolve(self.statusPayload())
+        }
     }
 
     /// 冒烟与 XCUITest 读这个来判断链路是否通。
     @objc func status(_ call: CAPPluginCall) {
-        call.resolve(statusPayload())
+        DispatchQueue.main.async { call.resolve(self.statusPayload()) }
     }
 
     /// 自动化没法在模拟器里点控制中心的媒体面板，用同一个分发函数模拟一次遥控命令。
@@ -113,8 +218,10 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         let position = call.getDouble("position")
-        dispatch(name, position)
-        call.resolve(["sent": true, "command": name, "delivered": commandsInstalled])
+        DispatchQueue.main.async {
+            self.handleRemote(name, position)
+            call.resolve(["sent": true, "command": name, "delivered": self.commandsInstalled])
+        }
     }
 
     /// 跳转计时（松手→提交→定位→恢复播放）的读数出口。侧载真机没有调试台，
@@ -123,6 +230,38 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         let line = call.getString("line") ?? ""
         NSLog("[folia-seek] %@", line)
         call.resolve(["ok": true])
+    }
+
+    private func clearNowPlaying() {
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        lastNowPlaying = [:]
+    }
+
+    private func publish(_ snapshot: [String: Any]) {
+        let state = snapshot["state"] as? String ?? ""
+        let generation = snapshot["generation"] as? Int ?? -1
+        let now = ProcessInfo.processInfo.systemUptime
+        if let track = native.track {
+            let metadataChanged = lastNowPlaying[MPMediaItemPropertyTitle] as? String != track.title
+                || lastNowPlaying[MPMediaItemPropertyArtist] as? String != track.artist
+                || lastNowPlaying[MPMediaItemPropertyAlbumTitle] as? String != track.album
+            if metadataChanged || state != lastNativeState || generation != lastNativeGeneration || now - lastPublishedAt >= 1 {
+                lastPublishedAt = now
+                lastNowPlaying = [
+                    MPMediaItemPropertyTitle: track.title,
+                    MPMediaItemPropertyArtist: track.artist,
+                    MPMediaItemPropertyAlbumTitle: track.album,
+                    MPMediaItemPropertyPlaybackDuration: snapshot["duration"] as? Double ?? 0,
+                    MPNowPlayingInfoPropertyElapsedPlaybackTime: snapshot["position"] as? Double ?? 0,
+                    MPNowPlayingInfoPropertyPlaybackRate: snapshot["rate"] as? Double ?? 0,
+                    MPNowPlayingInfoPropertyDefaultPlaybackRate: 1
+                ]
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = lastNowPlaying
+            }
+        }
+        lastNativeState = state
+        lastNativeGeneration = generation
+        notifyListeners(Self.snapshotEvent, data: snapshot)
     }
 
     private func statusPayload() -> [String: Any] {
@@ -205,18 +344,24 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
                 queue: .main
             ) { [weak self] notice in
                 guard let self = self else { return }
-                let rawType = (notice.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.intValue ?? 0
-                switch rawType {
-                case 1: // AVAudioSessionInterruptionTypeBegan
+                guard let raw = (notice.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue,
+                      let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+                let handled = self.native.track != nil
+                switch type {
+                case .began:
                     self.sessionActive = false
                     self.lastInterruption = "began"
-                    self.notifyListeners(FoliaAudioPlugin.interruptionEvent, data: ["type": "began"])
-                case 2: // AVAudioSessionInterruptionTypeEnded
-                    let rawOptions = (notice.userInfo?[AVAudioSessionInterruptionOptionKey] as? NSNumber)?.intValue ?? 0
-                    let shouldResume = (rawOptions & 1) != 0 // AVAudioSessionInterruptionOptionShouldResume
+                    self.native.setInterrupted(true)
+                    self.notifyListeners(FoliaAudioPlugin.interruptionEvent, data: ["type": "began", "handledNative": handled])
+                case .ended:
+                    let rawOptions = (notice.userInfo?[AVAudioSessionInterruptionOptionKey] as? NSNumber)?.uintValue ?? 0
+                    let shouldResume = AVAudioSession.InterruptionOptions(rawValue: rawOptions).contains(.shouldResume)
                     self.lastInterruption = shouldResume ? "ended-should-resume" : "ended"
-                    self.notifyListeners(FoliaAudioPlugin.interruptionEvent, data: ["type": "ended", "shouldResume": shouldResume])
-                default:
+                    self.native.setInterrupted(false, shouldResume: shouldResume)
+                    self.notifyListeners(FoliaAudioPlugin.interruptionEvent, data: [
+                        "type": "ended", "shouldResume": shouldResume, "handledNative": handled
+                    ])
+                @unknown default:
                     self.lastInterruption = "unknown"
                 }
             }
@@ -226,15 +371,50 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
                 forName: AVAudioSession.routeChangeNotification,
                 object: AVAudioSession.sharedInstance(),
                 queue: .main
-            ) { [weak self] _ in
+            ) { [weak self] notice in
                 guard let self = self else { return }
+                if self.native.track != nil {
+                    let reason = (notice.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue
+                    if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+                        self.native.pause()
+                    } else {
+                        self.publish(self.native.snapshot())
+                    }
+                }
                 self.notifyListeners(FoliaAudioPlugin.interruptionEvent, data: ["type": "route-change"])
+            }
+        }
+        if lifecycleObservers.isEmpty {
+            lifecycleObservers = [UIApplication.didBecomeActiveNotification, UIApplication.didEnterBackgroundNotification].map { name in
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    guard let self, self.native.track != nil else { return }
+                    self.publish(self.native.snapshot())
+                }
             }
         }
     }
 
     private func dispatch(_ name: String, _ position: Double?) {
-        var data: [String: Any] = ["command": name]
+        DispatchQueue.main.async { [weak self] in self?.handleRemote(name, position) }
+    }
+
+    private func handleRemote(_ name: String, _ position: Double?) {
+        let handled = native.track != nil
+        if handled {
+            switch name {
+            case "play": native.play()
+            case "pause": native.pause()
+            case "toggle", "togglePlayPause":
+                if native.wantsPlayback { native.pause() } else { native.play() }
+            case "seek": if let position { native.remotelySeek(position) }
+            case "skipForward": native.skip(by: 15)
+            case "skipBackward": native.skip(by: -15)
+            case "next": native.step(next: true)
+            case "prev", "previous": native.step(next: false)
+            default: break
+            }
+        }
+        var data: [String: Any] = ["command": name, "handledNative": handled]
         if let position = position {
             data["position"] = position
         }

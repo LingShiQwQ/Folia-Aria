@@ -115,7 +115,14 @@ final class DirectoryScanTests: XCTestCase {
         let prefix = ref.split(separator: "/").prefix(2).joined(separator: "/")
         XCTAssertThrowsError(try FoliaDirectoryScanner.readShared(ref: prefix + "/../escape.mp3", libraryDir: library))
         let relative = try XCTUnwrap(record["relativePath"] as? String)
-        try FileManager.default.removeItem(at: root.appendingPathComponent(relative))
+        let file = root.appendingPathComponent(relative)
+        let opened = try FoliaDirectoryScanner.openShared(ref: ref, libraryDir: library)
+        XCTAssertEqual(opened.url.resolvingSymlinksInPath(), file.resolvingSymlinksInPath())
+        let outside = root.deletingLastPathComponent().appendingPathComponent("outside.mp3")
+        try Data("outside".utf8).write(to: outside)
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("link.mp3"), withDestinationURL: outside)
+        XCTAssertThrowsError(try FoliaDirectoryScanner.openShared(ref: prefix + "/link.mp3", libraryDir: library))
+        try FileManager.default.removeItem(at: file)
         XCTAssertThrowsError(try FoliaDirectoryScanner.readShared(ref: ref, libraryDir: library))
     }
 

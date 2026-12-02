@@ -39,7 +39,7 @@ import { useAppViewStore } from '../stores/useAppViewStore';
 import { PlayerState, type LocalSong, type LyricData, type SongResult } from '../types';
 import { parseLyricsByFormat } from '../utils/lyrics/parserCore';
 import { findLatestActiveLineIndex } from '../utils/appPlaybackHelpers';
-import { getAudioFromLocalSong, importIosNativeLibrary } from '../services/localMusicService';
+import { importIosNativeLibrary } from '../services/localMusicService';
 import { readLocalSongs } from '../services/repositories/localSongRepository';
 import { isIosNativeRuntime, listNativeLibrary, type FoliaPickResult } from '../services/iosLocalMusic';
 import {
@@ -50,6 +50,9 @@ import {
     startNativeAudio,
 } from '../services/iosAudioBridge';
 import { LRC_TEXT, WAV_BASE64 } from './fixtureData';
+import {
+    controlIosPlayback, getIosPlaybackPosition, getIosPlaybackSnapshot, hasIosNativePlayback, seekIosPlayback,
+} from '../services/iosNativePlayback';
 
 const FIXTURE_AUDIO = '/debug/m2-sync.wav';
 const FIXTURE_LRC = '/debug/m2-sync.lrc';
@@ -219,12 +222,16 @@ function finishOp(key: OpKey, text: string): void {
 }
 
 function play(): void {
-    const audio = audioElement();
-    if (!audio) { debug.failures.push('找不到 <audio> 元素'); return; }
     // 暂停还没撑满 4 s 就被恢复，这项操作按未达成记录，免得读数一直停在等待中。
     if (activeOp === 'pause' && opResults.pause === undefined) {
         finishOp('pause', '暂停5秒 结果: 未达成 提前恢复');
     }
+    if (controlIosPlayback('play')) {
+        debug.playedOnce = true;
+        return;
+    }
+    const audio = audioElement();
+    if (!audio) { debug.failures.push('找不到 <audio> 元素'); return; }
     void audio.play().then(() => setPlayerState(PlayerState.PLAYING), (error: unknown) => {
         debug.failures.push(`play() 拒绝: ${String(error)}`);
     });
@@ -232,8 +239,10 @@ function play(): void {
 }
 
 function pause(): void {
-    audioElement()?.pause();
-    setPlayerState(PlayerState.PAUSED);
+    if (!controlIosPlayback('pause')) {
+        audioElement()?.pause();
+        setPlayerState(PlayerState.PAUSED);
+    }
     // 每次按下暂停都重新测一遍“暂停保持”，Swift 按这条读数断言。
     delete debug.checkpoints.pausedHeld;
     pauseAnchor = null;
@@ -242,9 +251,13 @@ function pause(): void {
 
 /** 模仿 App.tsx:2039 seekMainAudio：设位置，暂停中则顺带恢复。 */
 function seek(seconds: number): void {
+    const key = OP_KEYS.find((k) => OPS[k].target === seconds);
+    if (seekIosPlayback(seconds)) {
+        if (key) startOp(key);
+        return;
+    }
     const audio = audioElement();
     if (!audio) { debug.failures.push('找不到 <audio> 元素'); return; }
-    const key = OP_KEYS.find((k) => OPS[k].target === seconds);
     try {
         audio.currentTime = seconds;
     } catch (error) {
@@ -284,8 +297,9 @@ function retrySeek(activeKey: OpKey, t: number): void {
 function stateLine(): string {
     const audio = audioElement();
     const store = usePlaybackStore.getState();
-    const t = audio ? audio.currentTime : 0;
-    const paused = audio ? audio.paused : true;
+    const native = hasIosNativePlayback();
+    const t = native ? getIosPlaybackPosition() ?? 0 : audio?.currentTime ?? 0;
+    const paused = native ? getIosPlaybackSnapshot()?.state !== 'playing' : audio?.paused ?? true;
     return [
         `t=${t.toFixed(2)}`,
         `paused=${paused ? 1 : 0}`,
@@ -293,6 +307,7 @@ function stateLine(): string {
         `pick=${currentLineText(t)}`,
         `store=${store.playerState}`,
         `idx=${store.currentLineIndex}`,
+        `backend=${native ? 'AVPlayer' : 'Web'}`,
     ].join('|');
 }
 
@@ -405,7 +420,19 @@ function mount(): void {
         if (debug.ready && useAppViewStore.getState().view !== 'player') {
             useAppViewStore.getState().setView('player');
         }
-        if (audio && debug.playedOnce) {
+        if (hasIosNativePlayback()) {
+            const snapshot = getIosPlaybackSnapshot();
+            const t = getIosPlaybackPosition();
+            if (t !== null && snapshot) {
+                if (snapshot.state === 'failed' && importPlayArmed) {
+                    importPlayArmed = false;
+                    setReadout(IMPORT_READOUTS.play, `导入曲播放 结果: 未完成 ${snapshot.error ?? 'AVPlayer 播放失败'}`);
+                } else {
+                    checkImportPlay(snapshot.state !== 'playing', t, undefined);
+                }
+                checkRemoteOp(snapshot.state === 'paused', t);
+            }
+        } else if (audio && debug.playedOnce) {
             const t = audio.currentTime;
             const appLine = appLineText();
             for (const sec of CHECKPOINTS) {
@@ -452,8 +479,8 @@ function mount(): void {
                     retrySeek(activeOp, t);
                 }
             }
-            checkImportPlay(audio, t);
-            checkRemoteOp(audio, t);
+            checkImportPlay(audio.paused, t, audio);
+            checkRemoteOp(audio.paused, t);
         }
         setReadout('debug-checkpoints', `检查点 结果: ${CHECKPOINTS.map((sec) => `${sec}秒=${debug.checkpoints[String(sec)] ?? '未命中'}`).join(' ')}`);
         line.textContent = `${appLineText()} / ${currentLineText(audio ? audio.currentTime : 0)}`;
@@ -472,9 +499,9 @@ function mount(): void {
 // 额外三条读数（同样是持久 aria-label，Swift 按 `… 结果:` 定位）：
 //   #debug-import      导入 结果: 1 首 m2-sync.wav 时长=24000ms 歌词=有 ref=<沙盒文件名>
 //   #debug-library     曲库 结果: 1 首 原生=1 沙盒文件=2 歌词=有
-//   #debug-import-play 导入曲播放 结果: 起点 t=2.03 显示=起点 src=blob:... | 等待中（…） | 未达成 …
+//   #debug-import-play 导入曲播放 结果: 起点 t=2.03 显示=起点 backend=AVPlayer
 // 导入走的是上游真实入口被打上的 iOS 分支：importFolder() → importIosNativeLibrary()，
-// 播放走 getAudioFromLocalSong()（原生曲目 → 沙盒字节 → Blob URL），歌词用曲库记录里的
+// 播放走 App 的点歌入口，歌词用曲库记录里的
 // localLyricsContent，不再经过调试台内置的 fixture。
 const IMPORT_IDS = { import: 'debug-import', library: 'debug-library', play: 'debug-import-play' };
 // 读数行单独一套 id：跟按钮 id 撞了的话 getElementById 会先命中按钮，文本就写到按钮上。
@@ -486,20 +513,8 @@ const IMPORT_PLACEHOLDERS = {
 };
 let importedSongId = '';
 let importPlayArmed = false;
-let importPlaySrc = '';
 let importPlayRetryAt = 0;
 let importPlayRetries = 0;
-
-function songResultFromLocalSong(song: LocalSong, durationSec: number): SongResult {
-    const artistNames = song.importedMetadata?.artistNames ?? [];
-    return {
-        id: song.id,
-        name: song.importedMetadata?.title ?? song.title ?? song.fileName,
-        artists: artistNames.map((name, i) => ({ id: `${song.id}-artist-${i}`, name })),
-        album: { id: `${song.id}-album`, name: song.folderName ?? '本地导入' },
-        durationMs: Math.round(durationSec * 1000),
-    };
-}
 
 /** 点「导入测试曲到曲库」：走 importIosNativeLibrary('fixture')，把沙盒曲目写成曲库记录。 */
 async function importFixtureToLibrary(): Promise<void> {
@@ -545,7 +560,7 @@ async function readLibraryState(): Promise<void> {
     }
 }
 
-/** 点「播放曲库里的导入曲」：曲库记录 → getAudioFromLocalSong → 上游播放链路。 */
+/** 走 App 的点歌入口并检查歌词和实际播放后端。 */
 async function playImportedSong(): Promise<void> {
     try {
         const songs = await readLocalSongs();
@@ -555,38 +570,22 @@ async function playImportedSong(): Promise<void> {
             return;
         }
         importedSongId = song.id;
-        const src = await getAudioFromLocalSong(song);
-        if (!src) {
-            setReadout(IMPORT_READOUTS.play, `导入曲播放 结果: 未达成 取不到可播资源 ${song.fileName}`);
-            return;
-        }
         const parsed = song.localLyricsContent ? parseLyricsByFormat('lrc', song.localLyricsContent) : null;
         if (!parsed?.lines?.length) {
             setReadout(IMPORT_READOUTS.play, `导入曲播放 结果: 未达成 曲库记录里的歌词解析不出行 ${song.fileName}`);
             return;
         }
-        const durationSec = song.duration > 0 ? song.duration / 1000 : FIXTURE_DURATION_SEC;
+        const playLocal = (window as Window & {
+            __foliaIosPlayLocal?: (song: LocalSong, queue: LocalSong[]) => Promise<void>;
+        }).__foliaIosPlayLocal;
+        if (!playLocal) throw new Error('App 点歌入口未准备好');
         lyrics = parsed;
-        const result = songResultFromLocalSong(song, durationSec);
-        setCurrentSong(result);
-        setPlayQueue([result]);
-        setLyricsState(parsed);
-        setActiveLocalLyricsSource('local');
-        setDuration(durationSec);
-        setAudioSrc(src);
-        setPlayerState(PlayerState.PAUSED);
+        await playLocal(song, songs);
+        debug.playedOnce = true;
         importPlayArmed = true;
-        importPlaySrc = src;
         importPlayRetryAt = Date.now();
         importPlayRetries = 0;
-        setReadout(IMPORT_READOUTS.play, `导入曲播放 结果: 等待中（曲目=${song.fileName} src=${src.slice(0, 18)}）`);
-        // React 要先把新 src 写进 <audio>；太早 play 会被随后的 load() 打断（表现就是 paused=1、t=0）。
-        for (let i = 0; i < 30; i += 1) {
-            const el = audioElement();
-            if (el && (el.src === src || el.currentSrc === src)) break;
-            await new Promise((resolve) => window.setTimeout(resolve, 100));
-        }
-        await play();
+        setReadout(IMPORT_READOUTS.play, `导入曲播放 结果: 等待中（曲目=${song.fileName}）`);
     } catch (error) {
         importPlayArmed = false;
         setReadout(IMPORT_READOUTS.play, `导入曲播放 结果: 未完成 ${String(error)}`);
@@ -594,9 +593,9 @@ async function playImportedSong(): Promise<void> {
 }
 
 /** 采样里等到「起点」真正被播出来才写成功读数（Swift 只等读数，不追时间点）。 */
-function checkImportPlay(audio: HTMLAudioElement, t: number): void {
+function checkImportPlay(paused: boolean, t: number, audio: HTMLAudioElement | undefined): void {
     if (!importPlayArmed) return;
-    if (audio.paused) {
+    if (paused) {
         // 点过一次没播起来就自己再播：WKWebView 里 mediaTypesRequiringUserActionForPlayback=[]，
         // 程序化 play 合法，不必赌那一次调用。
         if (Date.now() - importPlayRetryAt > 1500) {
@@ -607,7 +606,7 @@ function checkImportPlay(audio: HTMLAudioElement, t: number): void {
                 setReadout(IMPORT_READOUTS.play, `导入曲播放 结果: 未达成 音轨起不来（重播 ${importPlayRetries} 次仍 paused）`);
                 return;
             }
-            void audio.play().catch(() => undefined);
+            if (audio) void audio.play().catch(() => undefined);
             setReadout(IMPORT_READOUTS.play, `导入曲播放 结果: 等待中（重播 ${importPlayRetries} 次，曲目=${usePlaybackStore.getState().currentSong?.name ?? '空'}）`);
         }
         return;
@@ -615,10 +614,9 @@ function checkImportPlay(audio: HTMLAudioElement, t: number): void {
     if (segmentLineText(t).includes('起点') && t < 4) {
         importPlayArmed = false;
         const appLine = appLineText();
-        const src = usePlaybackStore.getState().audioSrc ?? '';
         setReadout(
             IMPORT_READOUTS.play,
-            `导入曲播放 结果: 起点 t=${t.toFixed(2)} 显示=${appLine || '空'} src=${src.slice(0, 18)}`,
+            `导入曲播放 结果: 起点 t=${t.toFixed(2)} 显示=${appLine || '空'} backend=${audio ? 'Web' : 'AVPlayer'}`,
         );
     } else if (t >= 4) {
         importPlayArmed = false;
@@ -656,12 +654,12 @@ async function startSystemAudio(): Promise<void> {
 
 async function readLockScreenInfo(): Promise<void> {
     try {
-        await pushNowPlaying();
+        if (!hasIosNativePlayback()) await pushNowPlaying();
         const status = await nativeAudioStatus();
         const audio = audioElement();
         setReadout(
             AUDIO_READOUTS.info,
-            `锁屏信息 结果: title=${status.nowPlayingTitle ?? '空'} elapsed=${(status.nowPlayingElapsed ?? 0).toFixed(2)} rate=${status.nowPlayingRate ?? 0} interrupted=${status.interrupted ?? '?'} 实际t=${(audio?.currentTime ?? 0).toFixed(2)}`,
+            `锁屏信息 结果: title=${status.nowPlayingTitle ?? '空'} elapsed=${(status.nowPlayingElapsed ?? 0).toFixed(2)} rate=${status.nowPlayingRate ?? 0} interrupted=${status.interrupted ?? '?'} 实际t=${(getIosPlaybackPosition() ?? audio?.currentTime ?? 0).toFixed(2)}`,
         );
     } catch (error) {
         setReadout(AUDIO_READOUTS.info, `锁屏信息 结果: 未完成 ${String(error)}`);
@@ -671,11 +669,12 @@ async function readLockScreenInfo(): Promise<void> {
 /** 发出遥控命令；成没成由 200ms 采样判定，Swift 只等读数。 */
 async function simulateRemote(kind: 'pause' | 'seek'): Promise<void> {
     const audio = audioElement();
-    if (!audio) {
+    const native = hasIosNativePlayback();
+    if (!native && !audio) {
         setReadout(AUDIO_READOUTS.remote, `遥控 结果: 未达成 ${kind === 'pause' ? '暂停' : '拖动'}时没有音轨`);
         return;
     }
-    if (kind === 'seek' && audio.paused) await audio.play().catch(() => undefined);
+    if (!native && kind === 'seek' && audio?.paused) await audio.play().catch(() => undefined);
     remoteOp = { kind, deadline: Date.now() + 8000 };
     setReadout(AUDIO_READOUTS.remote, `遥控 结果: 等待中（发出 ${kind === 'pause' ? 'pause' : 'seek 10 秒'}）`);
     try {
@@ -686,11 +685,11 @@ async function simulateRemote(kind: 'pause' | 'seek'): Promise<void> {
     }
 }
 
-function checkRemoteOp(audio: HTMLAudioElement, t: number): void {
+function checkRemoteOp(paused: boolean, t: number): void {
     if (!remoteOp) return;
     const store = usePlaybackStore.getState().playerState;
     if (remoteOp.kind === 'pause') {
-        if (audio.paused) {
+        if (paused) {
             setReadout(AUDIO_READOUTS.remote, `遥控 结果: 已生效暂停 t=${t.toFixed(2)} paused=1 store=${store}`);
             remoteOp = null;
             return;
@@ -702,7 +701,7 @@ function checkRemoteOp(audio: HTMLAudioElement, t: number): void {
     }
     if (Date.now() > remoteOp.deadline) {
         const want = remoteOp.kind === 'pause' ? '暂停' : '拖到 10 秒并落在中段歌词';
-        setReadout(AUDIO_READOUTS.remote, `遥控 结果: 未达成 8 秒内没${want}（最后 t=${t.toFixed(2)} paused=${audio.paused ? 1 : 0}）`);
+        setReadout(AUDIO_READOUTS.remote, `遥控 结果: 未达成 8 秒内没${want}（最后 t=${t.toFixed(2)} paused=${paused ? 1 : 0}）`);
         remoteOp = null;
     }
 }

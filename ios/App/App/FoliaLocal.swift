@@ -155,7 +155,7 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
             }
             return
         }
-        guard let url = libraryURL(for: ref) else {
+        guard let url = FoliaLibraryStore.libraryURL(for: ref) else {
             call.reject("ref 不合法: \(ref)")
             return
         }
@@ -268,7 +268,7 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
             call.resolve(["removed": true])
             return
         }
-        guard let ref = call.getString("ref"), let url = libraryURL(for: ref) else {
+        guard let ref = call.getString("ref"), let url = FoliaLibraryStore.libraryURL(for: ref) else {
             call.reject("缺少或非法的 ref")
             return
         }
@@ -311,12 +311,6 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
         return (tracks, failures)
     }
 
-    private func libraryURL(for ref: String) -> URL? {
-        let name = (ref as NSString).lastPathComponent
-        // 只允许曲库目录内的普通文件名，避免越权读写。
-        guard name == ref, !name.hasPrefix("."), !name.isEmpty, name != ".", !name.contains("/"), !name.contains("..") else { return nil }
-        return FoliaLibraryStore.directory().appendingPathComponent(name)
-    }
 }
 
 final class FoliaPickerDelegate: NSObject, UIDocumentPickerDelegate {
@@ -352,6 +346,39 @@ enum FoliaLibraryStore {
     static let music = documents.appendingPathComponent("Music", isDirectory: true)
     static let sourceIndex = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("FoliaSources", isDirectory: true)
+
+    static func libraryURL(for ref: String) -> URL? {
+        let name = (ref as NSString).lastPathComponent
+        guard name == ref, !name.isEmpty, !name.hasPrefix("."), !name.contains("/"), !name.contains("..") else { return nil }
+        let root = directory()
+        let file = root.appendingPathComponent(name)
+        guard file.resolvingSymlinksInPath().deletingLastPathComponent().standardizedFileURL.path ==
+            root.resolvingSymlinksInPath().standardizedFileURL.path else { return nil }
+        return file
+    }
+
+    static func openAudio(ref: String) throws -> FoliaFileAccess {
+        guard FoliaDirectoryScanner.isAudioExtension((ref as NSString).pathExtension) else {
+            throw CocoaError(.fileReadInvalidFileName)
+        }
+        let access: FoliaFileAccess
+        if ref.hasPrefix("shared/") {
+            access = try FoliaDirectoryScanner.openShared(ref: ref, libraryDir: sourceIndex)
+        } else if let url = libraryURL(for: ref) {
+            access = FoliaFileAccess(url: url)
+        } else {
+            throw CocoaError(.fileReadInvalidFileName)
+        }
+        // Coordinate once to give file providers a chance to materialize the file.
+        // AVPlayer reads from the URL while the directory grant remains held.
+        try FoliaDirectoryScanner.coordinateRead(at: access.url) { url in
+            guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                throw CocoaError(.fileReadNoSuchFile)
+            }
+            try FileHandle(forReadingFrom: url).close()
+        }
+        return access
+    }
 
     /// 曲库目录固定在 Documents/FoliaLibrary，重启后路径不变。
     static func directory() -> URL {

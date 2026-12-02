@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		FA120000000000000000000A /* FoliaNativePlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1200000000000000000009 /* FoliaNativePlayback.swift */; };
 		FA1300000000000000000002 /* DirectoryScanTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1300000000000000000001 /* DirectoryScanTests.swift */; };
 		FA1300000000000000000004 /* FoliaDirectoryScan.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1300000000000000000003 /* FoliaDirectoryScan.swift */; };
 		FA1200000000000000000008 /* FoliaDirectoryScan.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1200000000000000000007 /* FoliaDirectoryScan.swift */; };
@@ -27,6 +28,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		FA1200000000000000000009 /* FoliaNativePlayback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoliaNativePlayback.swift; sourceTree = "<group>"; };
 		FA1300000000000000000001 /* DirectoryScanTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectoryScanTests.swift; sourceTree = "<group>"; };
 		FA1300000000000000000003 /* FoliaDirectoryScan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../App/FoliaDirectoryScan.swift"; sourceTree = "<group>"; };
 		FA1200000000000000000007 /* FoliaDirectoryScan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoliaDirectoryScan.swift; sourceTree = "<group>"; };
@@ -98,6 +100,7 @@
 		504EC3061FED79650016851F /* App */ = {
 			isa = PBXGroup;
 			children = (
+				FA1200000000000000000009 /* FoliaNativePlayback.swift */,
 				FA1200000000000000000007 /* FoliaDirectoryScan.swift */,
 				FA1200000000000000000005 /* FoliaAudio.swift */,
 				FA1200000000000000000003 /* FoliaBridgeViewController.swift */,
@@ -254,6 +257,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FA120000000000000000000A /* FoliaNativePlayback.swift in Sources */,
 				FA1200000000000000000008 /* FoliaDirectoryScan.swift in Sources */,
 				FA1200000000000000000006 /* FoliaAudio.swift in Sources */,
 				FA1200000000000000000004 /* FoliaBridgeViewController.swift in Sources */,

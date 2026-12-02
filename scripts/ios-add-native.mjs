@@ -21,7 +21,8 @@ const FILES = [
     { name: 'FoliaLocal.swift', ref: 'FA1200000000000000000001', build: 'FA1200000000000000000002' },
     { name: 'FoliaBridgeViewController.swift', ref: 'FA1200000000000000000003', build: 'FA1200000000000000000004' },
     { name: 'FoliaAudio.swift', ref: 'FA1200000000000000000005', build: 'FA1200000000000000000006' },
-    { name: 'FoliaDirectoryScan.swift', ref: 'FA1200000000000000000007', build: 'FA1200000000000000000008' }
+    { name: 'FoliaDirectoryScan.swift', ref: 'FA1200000000000000000007', build: 'FA1200000000000000000008' },
+    { name: 'FoliaNativePlayback.swift', ref: 'FA1200000000000000000009', build: 'FA120000000000000000000A' }
 ];
 
 if (!fs.existsSync(pbxPath)) throw new Error(`找不到工程文件: ${pbxPath}`);

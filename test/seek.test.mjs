@@ -1,22 +1,69 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRangeSeekGesture } from '../overlay/rangeSeek.ts';
+import { createRangeSeekGesture, rangePosition } from '../overlay/rangeSeek.ts';
 import { installSeekTrace, markSeekRelease, markSeekCommit } from '../overlay/seekTrace.ts';
+import { createNativePlaybackClock } from '../overlay/nativePlaybackClock.ts';
+import { iosQueueItemIds } from '../overlay/iosQueueItems.ts';
 
-test('range commits the final input in either WebKit event order', () => {
+test('repeated tracks keep separate queue positions when metadata is rebuilt or other tracks move', () => {
+    const [first, middle, last] = iosQueueItemIds(['A', 'B', 'A']);
+    assert.equal(new Set([first, middle, last]).size, 3);
+    assert.deepEqual(iosQueueItemIds(['A', 'B', 'A']), [first, middle, last]);
+    assert.deepEqual(iosQueueItemIds(['B', 'A', 'A']), [middle, first, last]);
+});
+
+test('one drag commits the release coordinate even when WebKit emits two different values', () => {
     const gesture = createRangeSeekGesture();
     const commits = [];
-    const commit = (value, release) => commits.push([value, release]);
-    gesture.start(5);
-    gesture.input(10, commit);
-    gesture.input(12, commit);
-    gesture.release(12, commit);
-    gesture.input(12, commit);
-    gesture.start(12);
-    gesture.release(12, commit);
-    gesture.input(7, commit);
-    assert.deepEqual(commits.map(([value]) => value), [12, 7]);
-    assert.ok(commits.every(([, release]) => Number.isFinite(release)));
+    let paint;
+    const afterPaint = callback => { paint = callback; };
+    const input = value => { if (gesture.acceptsInput()) commits.push(value); };
+    assert.ok(gesture.start(3));
+    input(59.3);
+    assert.equal(gesture.finish(8, afterPaint), null);
+    assert.ok(gesture.finish(3, afterPaint));
+    commits.push(rangePosition(310, 10, 500, 100));
+    input(60);
+    assert.equal(gesture.finish(3, afterPaint), null);
+    assert.deepEqual(commits, [60]);
+    paint();
+    input(60.1);
+    assert.deepEqual(commits, [60, 60.1]);
+});
+
+test('range handles taps, cancellation, keyboard and a second pointer independently', () => {
+    const gesture = createRangeSeekGesture();
+    const paint = [];
+    assert.equal(gesture.start(7), true);
+    assert.equal(gesture.start(8), false);
+    assert.equal(rangePosition(4, 10, 100, 24), 0);
+    assert.equal(rangePosition(120, 10, 100, 24.03), 24.03);
+    const tapId = gesture.finish(7, reset => paint.push(reset));
+    assert.ok(tapId);
+    assert.equal(gesture.start(8), true);
+    paint.shift()();
+    assert.equal(gesture.acceptsInput(), false);
+    assert.ok(gesture.finish(8, reset => paint.push(reset)) > tapId);
+    assert.equal(gesture.owns(8), false);
+    gesture.allowKeyboardInput();
+    assert.equal(gesture.acceptsInput(), true);
+});
+
+test('native clock freezes while waiting, seeking or paused and ignores delayed item events', () => {
+    const clock = createNativePlaybackClock();
+    const a = { trackId: 'A', generation: 1, duration: 24 };
+    assert.equal(clock.accept({ ...a, sequence: 10, position: 4, rate: 1, state: 'playing' }, 1000), true);
+    assert.equal(clock.position('A', 1, 1500), 4.5);
+    assert.equal(clock.accept({ ...a, sequence: 11, position: 4.6, rate: 0, state: 'waiting' }, 1600), true);
+    assert.equal(clock.position('A', 1, 11000), 4.6);
+    assert.equal(clock.accept({ ...a, sequence: 12, position: 19.8, rate: 0, state: 'paused' }, 12000), true);
+    assert.equal(clock.accept({ ...a, sequence: 11, position: 8, rate: 1, state: 'playing' }, 12100), false);
+    assert.equal(clock.position('A', 1, 12600), 19.8);
+    assert.equal(clock.accept({ trackId: 'B', generation: 2, sequence: 13, position: 0, rate: 0, state: 'loading' }, 13000), true);
+    assert.equal(clock.accept({ ...a, sequence: 14, position: 19.9, rate: 1, state: 'playing' }, 13100), false);
+    assert.equal(clock.position('A', 1, 13200), null);
+    assert.equal(clock.position('B', 2, 13200), 0);
+    assert.equal(clock.position('B', 1, 13200), null);
 });
 
 test('each seek follows the addressed deck through positioning and subsequent clock advance', (t) => {
@@ -65,6 +112,7 @@ test('each seek follows the addressed deck through positioning and subsequent cl
     fire('timeupdate');
     assert.equal(current.entries.length, 2);
     now = 30;
+    deck.currentTime = 39;
     fire('seeked');
     fire('timeupdate');
     deck.paused = true;
@@ -78,6 +126,7 @@ test('each seek follows the addressed deck through positioning and subsequent cl
     frame = undefined;
     tick();
     assert.deepEqual(current.entries.map(e => e.phase), ['release', 'commit', 'seeked', 'progress']);
+    assert.equal(current.entries[2].pos, 39);
     assert.equal(current.finished, true);
     assert.equal(current.entries.at(-1).t - current.entries.at(-2).t, 3000);
     assert.match(window.__foliaSeekDump().at(-1), /from=0\.00 target=40\.00/);

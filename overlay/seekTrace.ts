@@ -46,7 +46,7 @@ let installed = false;
 let traceSeq = 0;
 let tagSeq = 0;
 let active: SeekTrace | null = null;
-let lastRelease: { t: number; target: number; source: string } | null = null;
+let lastRelease: { t: number; target: number; source: string; gestureId?: number } | null = null;
 let finishTimer: number | null = null;
 let progressFrame: number | null = null;
 
@@ -148,16 +148,24 @@ function finish(trace: SeekTrace, phase: SeekPhase, note?: string): void {
 }
 
 /** 松手（真机上「松开进度条」的那一刻）。 */
-export function markSeekRelease(source: string, target: number, t = performance.now()): void {
+export function markSeekRelease(source: string, target: number, t = performance.now(), gestureId?: number): void {
     if (!installed) return;
-    const release = { t, target, source };
+    const release = { t, target, source, gestureId };
     lastRelease = release;
-    // The local deck write is synchronous. Do not attribute a later lyric/remote seek to this touch.
+    // Both transports submit synchronously. A later lyric or remote seek belongs to a different action.
     queueMicrotask(() => {
         if (lastRelease !== release) return;
         lastRelease = null;
-        emit(`松手 source=${source} target=${target.toFixed(2)} 未提交到 HTML 音轨`);
+        emit(`松手 source=${source} target=${target.toFixed(2)} 未提交定位`);
     });
+}
+
+export function markNativeSeekCommit(request: string, trackId: string | undefined, generation: number | undefined, target: number): void {
+    const release = lastRelease?.target === target ? lastRelease : null;
+    lastRelease = null;
+    if (active && !active.finished) finish(active, 'superseded');
+    const elapsed = release ? (performance.now() - release.t).toFixed(1) : '-';
+    emit(`web commit track=${trackId ?? '-'} item=${generation ?? '-'} gesture=${release?.gestureId ?? '-'} request=${request} target=${target.toFixed(3)} releaseToCommitMs=${elapsed}`);
 }
 
 /** 提交跳转：JS 真正把 currentTime 写下去的那一行之前调用。 */
@@ -210,7 +218,7 @@ function sampleSeekProgress(trace: SeekTrace, audio: HTMLAudioElement): void {
 function observe(phase: SeekPhase, audio: HTMLAudioElement): void {
     const trace = active;
     if (!trace || trace.finished || trace.audioTag !== tagOf(audio)) return;
-    if (phase === 'seeked' && (audio.seeking || Math.abs(audio.currentTime - trace.target) > 0.75)) return;
+    if (phase === 'seeked' && audio.seeking) return;
     if (phase === 'progress') {
         const located = trace.entries.find(entry => entry.phase === 'seeked');
         if (located?.pos == null || audio.seeking || audio.paused || audio.readyState < 2 ||

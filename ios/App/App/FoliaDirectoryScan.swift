@@ -20,6 +20,21 @@ struct FoliaScanResult {
     var truncated = false
 }
 
+/// Keeps the folder grant alive for as long as AVFoundation can read the original file.
+final class FoliaFileAccess {
+    let url: URL
+    private let scopedRoot: URL?
+
+    init(url: URL, scopedRoot: URL? = nil) {
+        self.url = url
+        self.scopedRoot = scopedRoot
+    }
+
+    deinit {
+        scopedRoot?.stopAccessingSecurityScopedResource()
+    }
+}
+
 enum FoliaDirectoryScanner {
     /// 单次导入的音频上限：真机上一次选整库可能上万首，逐首读取属性会拖慢导入。
     static let maxAudioFiles = 2000
@@ -66,7 +81,7 @@ enum FoliaDirectoryScanner {
         return try URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale)
     }
 
-    static func readShared(ref: String, libraryDir: URL) throws -> Data {
+    static func openShared(ref: String, libraryDir: URL) throws -> FoliaFileAccess {
         let parts = ref.components(separatedBy: "/")
         guard parts.count >= 3, parts[0] == "shared", UUID(uuidString: parts[1]) != nil,
               parts.dropFirst(2).allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") }),
@@ -74,20 +89,29 @@ enum FoliaDirectoryScanner {
                 isAudioExtension((name as NSString).pathExtension) else { throw CocoaError(.fileReadInvalidFileName) }
         let root = try sourceRoot(id: parts[1], libraryDir: libraryDir)
         let scoped = root.startAccessingSecurityScopedResource()
-        defer { if scoped { root.stopAccessingSecurityScopedResource() } }
         let file = parts.dropFirst(2).reduce(root) { $0.appendingPathComponent($1) }
+        let access = FoliaFileAccess(url: file, scopedRoot: scoped ? root : nil)
         let prefix = root.resolvingSymlinksInPath().standardizedFileURL.path + "/"
         guard file.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(prefix) else {
             throw CocoaError(.fileReadNoPermission)
         }
+        return access
+    }
+
+    static func readShared(ref: String, libraryDir: URL) throws -> Data {
+        let access = try openShared(ref: ref, libraryDir: libraryDir)
+        return try withExtendedLifetime(access) { try coordinateRead(at: access.url) { try Data(contentsOf: $0) } }
+    }
+
+    static func coordinateRead<T>(at file: URL, read: (URL) throws -> T) throws -> T {
         var coordinationError: NSError?
-        var read: Result<Data, Error>?
+        var result: Result<T, Error>?
         NSFileCoordinator().coordinate(readingItemAt: file, options: [], error: &coordinationError) { url in
-            read = Result { try Data(contentsOf: url) }
+            result = Result { try read(url) }
         }
         if let error = coordinationError { throw error }
-        guard let read = read else { throw CocoaError(.fileReadUnknown) }
-        return try read.get()
+        guard let result = result else { throw CocoaError(.fileReadUnknown) }
+        return try result.get()
     }
 
     /// 扩展名是不是音频。

@@ -29,6 +29,11 @@ import { getAudioFromLocalSong } from '../services/localMusicService';
 import { readLocalSongs } from '../services/repositories/localSongRepository';
 import { installSeekTrace, markSeekCommit } from './seekTrace';
 import { traceIosLifecycle } from './iosLocalMusic';
+import {
+    acceptIosPlaybackSnapshot, getIosPlaybackPosition, hasIosNativePlayback,
+    installIosNativePlaybackSync, IOS_SNAPSHOT_EVENT,
+} from './iosNativePlayback';
+import type { IosPlaybackSnapshot } from './nativePlaybackClock';
 
 export const COMMAND_EVENT = 'folia-remote-command';
 export const INTERRUPTION_EVENT = 'folia-audio-interruption';
@@ -49,11 +54,13 @@ export interface FoliaAudioStatus {
 export interface FoliaRemoteCommand {
     command: string;
     position?: number;
+    handledNative?: boolean;
 }
 
 export interface FoliaInterruption {
     type?: string;
     shouldResume?: boolean;
+    handledNative?: boolean;
 }
 
 interface NativeAudioPlugin {
@@ -157,7 +164,7 @@ export async function pushNowPlaying(): Promise<Record<string, unknown>> {
 export function startNowPlayingSync(intervalMs = 1000): () => void {
     const timer = window.setInterval(() => {
         const state = usePlaybackStore.getState();
-        if (!state.currentSong) return;
+        if (!state.currentSong || hasIosNativePlayback()) return;
         void pushNowPlaying().catch((error: unknown) => noteAudioStep(`锁屏信息更新失败 ${String(error)}`));
     }, intervalMs);
     return () => window.clearInterval(timer);
@@ -200,6 +207,10 @@ async function stepQueue(delta: number): Promise<string> {
 }
 
 async function handleCommand(event: FoliaRemoteCommand): Promise<void> {
+    if (event.handledNative) {
+        recordCommand(event.command, event.position, true, 'AVPlayer');
+        return;
+    }
     const audio = playbackAudio();
     noteAudioStep(`遥控 ${event.command}${event.position !== undefined ? ` 到 ${event.position.toFixed(2)}s` : ''}`);
     try {
@@ -254,7 +265,7 @@ async function handleCommand(event: FoliaRemoteCommand): Promise<void> {
 
 function handleInterruption(event: FoliaInterruption): void {
     const audio = playbackAudio();
-    const resumed = event.type === 'ended' && !!event.shouldResume && !!audio;
+    const resumed = !event.handledNative && event.type === 'ended' && !!event.shouldResume && !!audio;
     if (resumed) void audio!.play().catch(() => undefined);
     const list = probe().interruptions;
     list.push({ type: event.type ?? '未知', shouldResume: !!event.shouldResume, at: Date.now(), resumed });
@@ -264,22 +275,31 @@ function handleInterruption(event: FoliaInterruption): void {
 
 /** 装上桥：注册事件监听 + 锁屏信息同步。没有原生插件时什么都不做。
  *  幂等：index.tsx 装载过一次后调试台再调用不会重复注册（否则 next/prev 会一次跳两首）。 */
-let activeTeardown: (() => void) | null = null;
+let installing: Promise<(() => void) | null> | null = null;
 
-export async function installIosAudioBridge(): Promise<(() => void) | null> {
-    if (activeTeardown) return activeTeardown;
+export function installIosAudioBridge(): Promise<(() => void) | null> {
+    installing ??= connectIosAudioBridge().catch(error => {
+        installing = null;
+        throw error;
+    });
+    return installing;
+}
+
+async function connectIosAudioBridge(): Promise<(() => void) | null> {
     const plugin = nativeAudioPlugin();
     if (!plugin) return null;
     installSeekTrace();
     const handles = await Promise.all([
         plugin.addListener(COMMAND_EVENT, (payload: never) => void handleCommand(payload as FoliaRemoteCommand)),
         plugin.addListener(INTERRUPTION_EVENT, (payload: never) => handleInterruption(payload as FoliaInterruption)),
+        plugin.addListener(IOS_SNAPSHOT_EVENT, (payload: never) => acceptIosPlaybackSnapshot(payload as IosPlaybackSnapshot)),
     ]);
+    const stopNativeSync = installIosNativePlaybackSync();
     const stopSync = startNowPlayingSync();
     const logPlayback = (event: string) => {
         const { currentSong, playerState } = usePlaybackStore.getState();
         const audio = playbackAudio();
-        traceIosLifecycle(`${event} song=${currentSong?.id ?? '-'} state=${playerState} position=${(audio?.currentTime ?? 0).toFixed(2)}`);
+        traceIosLifecycle(`${event} song=${currentSong?.id ?? '-'} state=${playerState} position=${(getIosPlaybackPosition() ?? audio?.currentTime ?? 0).toFixed(2)}`);
     };
     logPlayback('player:boot');
     const stopPlaybackTrace = usePlaybackStore.subscribe((next, previous) => {
@@ -289,12 +309,12 @@ export async function installIosAudioBridge(): Promise<(() => void) | null> {
     });
     probe().started = true;
     noteAudioStep(`桥已装上（mediaSession=${probe().mediaSession}）`);
-    activeTeardown = () => {
+    return () => {
         stopSync();
+        stopNativeSync();
         stopPlaybackTrace();
         for (const handle of handles) void handle.remove().catch(() => undefined);
         probe().started = false;
-        activeTeardown = null;
+        installing = null;
     };
-    return activeTeardown;
 }

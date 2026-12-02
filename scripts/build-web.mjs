@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { patchNativeAudio } from './patch-native-audio.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REF = process.env.FOLIA_WEB_REF || 'D:\\Data\\Projects\\folia-web-reference';
@@ -19,6 +20,8 @@ const DIST = path.join(REF, 'dist');
 const OUT = path.join(REPO, 'app', 'web');
 const noSync = process.argv.includes('--no-sync');
 const fixtureMode = process.env.VITE_FOLIA_FIXTURE ?? '1';
+const iosAudio = process.env.FOLIA_IOS_AUDIO ?? 'native';
+if (iosAudio !== 'native' && iosAudio !== 'web') throw new Error('FOLIA_IOS_AUDIO 只接受 native 或 web');
 // 两种布局共用上游曲库和播放舞台，Sonnet 预览另加移动密度与安全区样式。
 // 只影响构建产物，运行时由 VITE_FOLIA_IOS_LAYOUT 决定。
 const iosLayout = (process.env.FOLIA_IOS_LAYOUT ?? 'upstream').trim().toLowerCase();
@@ -121,6 +124,9 @@ fs.copyFileSync(path.join(REPO, 'overlay', 'iosLocalMusic.ts'), path.join(REF, '
 fs.copyFileSync(path.join(REPO, 'overlay', 'iosAudioBridge.ts'), path.join(REF, 'src', 'services', 'iosAudioBridge.ts'));
 fs.copyFileSync(path.join(REPO, 'overlay', 'rangeSeek.ts'), path.join(REF, 'src', 'services', 'rangeSeek.ts'));
 fs.copyFileSync(path.join(REPO, 'overlay', 'seekTrace.ts'), path.join(REF, 'src', 'services', 'seekTrace.ts'));
+for (const name of ['iosNativePlayback.ts', 'nativePlaybackClock.ts', 'iosQueueItems.ts']) {
+    fs.copyFileSync(path.join(REPO, 'overlay', name), path.join(REF, 'src', 'services', name));
+}
 const IOS_MARKER = 'folia-ios-native';
 
 function stripIosBlocks(content) {
@@ -425,31 +431,19 @@ applyIosEdits('src/App.tsx', deckWrites.map(([anchor, target, deck]) => ({
 const progressBar = 'src/components/ProgressBar.tsx';
 const progressSource = fs.readFileSync(path.join(REF, progressBar), 'utf8');
 fs.writeFileSync(path.join(REF, progressBar),
-    "import { createRangeSeekGesture } from '../services/rangeSeek';\n" +
+    "import { createRangeSeekGesture, rangePosition } from '../services/rangeSeek';\n" +
     "import { markSeekRelease } from '../services/seekTrace';\n" +
     "import { isIosNativeRuntime } from '../services/iosLocalMusic';\n" + progressSource);
-replaceMobileAnchor(progressBar, '    const isDraggingRef = useRef(false);', `    const isDraggingRef = useRef(false);
-    const gesture = useRef(createRangeSeekGesture()).current;
-    const commitRange = (value: number, releasedAt?: number) => {
-        markSeekRelease('player-range', value, releasedAt);
-        onSeek(value);
-    };`);
-replaceMobileAnchor(progressBar, '            onSeek(val);', '            gesture.input(val, commitRange);');
-replaceMobileAnchor(progressBar, '        isDraggingRef.current = true;', '        gesture.start(e.currentTarget.valueAsNumber);\n        isDraggingRef.current = true;');
-replaceMobileAnchor(progressBar, '        onSeek(value);\n        onSeekEnd?.();', '        gesture.release(value, commitRange);\n        onSeekEnd?.();');
-replaceMobileAnchor(progressBar, '    const handleSeekCancel = () => {', '    const handleSeekCancel = () => {\n        gesture.reset();');
-replaceMobileAnchor(progressBar, '                    onPointerDown={handleSeekStart}', '                    onKeyDown={() => gesture.reset()}\n                    onPointerDown={handleSeekStart}');
-replaceMobileAnchor(progressBar, '                    onPointerCancel={handleSeekCancel}',
-    "                    onPointerCancel={handleSeekCancel}\n                    style={isIosNativeRuntime() ? { touchAction: 'none' } : undefined}");
+patchNativeAudio(replaceMobileAnchor);
 
 if (sonnetLayout) fs.copyFileSync(path.join(REPO, 'overlay', 'iosSonnet.css'), path.join(REF, 'src', 'iosSonnet.css'));
 else fs.rmSync(path.join(REF, 'src', 'iosSonnet.css'), { force: true });
-function replaceMobileAnchor(file, before, after) {
+function replaceMobileAnchor(file, before, after, count = 1) {
     const target = path.join(REF, file);
     const source = fs.readFileSync(target, 'utf8').replace(/\r\n/g, '\n');
     if (source.includes(after)) return;
-    if (source.split(before).length !== 2) throw new Error(`移动界面锚点不唯一: ${file}: ${before}`);
-    fs.writeFileSync(target, source.replace(before, () => after));
+    if (source.split(before).length !== count + 1) throw new Error(`补丁锚点数量有误: ${file}: ${before}`);
+    fs.writeFileSync(target, source.replaceAll(before, () => after));
 }
 const catalog = 'src/services/localLibraryCatalogService.ts';
 replaceMobileAnchor(catalog, "import type { LocalSong } from '../types';",
@@ -681,7 +675,7 @@ step('3/6 类型检查');
     try {
         out = run(NPX, ['tsc', '--noEmit', '-p', 'tsconfig.json'], {
             cwd: REF,
-            env: cleanEnv({ VITE_FOLIA_FIXTURE: fixtureMode, VITE_FOLIA_IOS_LAYOUT: iosLayout }),
+            env: cleanEnv({ VITE_FOLIA_FIXTURE: fixtureMode, VITE_FOLIA_IOS_LAYOUT: iosLayout, VITE_FOLIA_IOS_AUDIO: iosAudio }),
             encoding: 'utf8',
             maxBuffer: 64 * 1024 * 1024,
         });
@@ -704,7 +698,7 @@ step('4/6 构建（ELECTRON=true 让 base 变相对路径）');
 console.log(`  移动样式布局: ${iosLayout}${sonnetLayout ? '（Sonnet 预览）' : ''}`);
 run(NPM, ['run', 'build'], {
     cwd: REF,
-    env: cleanEnv({ ELECTRON: 'true', VITE_FOLIA_FIXTURE: fixtureMode, VITE_FOLIA_IOS_LAYOUT: iosLayout }),
+    env: cleanEnv({ ELECTRON: 'true', VITE_FOLIA_FIXTURE: fixtureMode, VITE_FOLIA_IOS_LAYOUT: iosLayout, VITE_FOLIA_IOS_AUDIO: iosAudio }),
     stdio: 'inherit',
     maxBuffer: 64 * 1024 * 1024,
 });
@@ -784,7 +778,7 @@ const report = {
     builtAt: new Date().toISOString(),
     upstreamSha: PINNED_SHA,
     upstreamDirty: git(['status', '--porcelain']).split('\n').filter(Boolean).map((l) => l.slice(0, 60)),
-    env: { ELECTRON: 'true', VITE_FOLIA_FIXTURE: fixtureMode, VITE_FOLIA_IOS_LAYOUT: iosLayout },
+    env: { ELECTRON: 'true', VITE_FOLIA_FIXTURE: fixtureMode, VITE_FOLIA_IOS_LAYOUT: iosLayout, VITE_FOLIA_IOS_AUDIO: iosAudio },
     sonnetRef: SONNET_SHA,
     webFiles: fileCount,
     webBytes: bytes,
@@ -793,8 +787,8 @@ const report = {
     serviceWorkerRemoved: Boolean(swTag),
     layoutChecks,
 };
-fs.mkdirSync(path.join(REPO, 'docs', 'handoff'), { recursive: true });
-fs.writeFileSync(path.join(REPO, 'docs', 'handoff', 'm3-web-build.json'), JSON.stringify(report, null, 2) + '\n', 'utf8');
+fs.mkdirSync(path.join(REPO, '.ai'), { recursive: true });
+fs.writeFileSync(path.join(REPO, '.ai', 'm3-web-build.json'), JSON.stringify(report, null, 2) + '\n', 'utf8');
 
 step('6/6 cap sync ios');
 if (noSync) {

@@ -1,35 +1,37 @@
-// Both range controls receive input before pointerup on a drag, but WebKit can
-// deliver the final input after pointerup on a tap.
+let nextGesture = 0;
+
+/** Match the visible progress track, with the same 100 ms steps as the range input. */
+export function rangePosition(clientX: number, left: number, width: number, duration: number): number {
+    if (width <= 0 || !Number.isFinite(duration) || duration <= 0) return 0;
+    const fraction = Math.max(0, Math.min(1, (clientX - left) / width));
+    if (fraction === 1) return duration;
+    return Math.min(duration, Math.round(fraction * duration * 10) / 10);
+}
+
 export function createRangeSeekGesture() {
-    let initial: number | null = null;
-    let releasedAt: number | null = null;
-    let committed: number | null = null;
+    let activePointer: number | null = null;
+    let gestureId = 0;
+    let ignorePointerInput = false;
     return {
-        get dragging() { return initial !== null; },
-        start(value: number) {
-            initial = value;
-            releasedAt = null;
-            committed = null;
+        start(pointer: number) {
+            if (activePointer !== null) return false;
+            activePointer = pointer;
+            ignorePointerInput = true;
+            gestureId = ++nextGesture;
+            return true;
         },
-        reset() {
-            initial = null;
-            releasedAt = null;
-            committed = null;
+        owns(pointer: number) { return activePointer === pointer; },
+        acceptsInput() { return !ignorePointerInput; },
+        allowKeyboardInput() {
+            if (activePointer === null) ignorePointerInput = false;
         },
-        input(value: number, commit: (value: number, releasedAt?: number) => void) {
-            if (initial !== null || (releasedAt !== null && committed === value)) return;
-            commit(value, releasedAt ?? undefined);
-            committed = value;
-        },
-        release(value: number, commit: (value: number, releasedAt?: number) => void) {
-            if (initial === null) return;
-            releasedAt = performance.now();
-            const changed = initial !== value;
-            initial = null;
-            if (changed) {
-                commit(value, releasedAt);
-                committed = value;
-            }
+        finish(pointer: number, afterPaint: (reset: () => void) => void) {
+            if (pointer !== activePointer) return null;
+            activePointer = null;
+            const finished = gestureId;
+            // A WebKit range may emit its final input after pointerup.
+            afterPaint(() => { if (gestureId === finished) ignorePointerInput = false; });
+            return finished;
         },
     };
 }

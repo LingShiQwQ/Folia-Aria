@@ -110,7 +110,7 @@ function after(text, anchor, addition) {
     const at = text.indexOf(anchor);
     if (at === -1) throw new Error(`pbxproj 里找不到锚点: ${JSON.stringify(anchor.slice(0, 60))}`);
     const end = at + anchor.length;
-    if (text.slice(end, end + addition.length) === addition) return text;
+    if (text.includes(addition)) return text;
     return text.slice(0, end) + addition + text.slice(end);
 }
 
@@ -252,7 +252,7 @@ final class PlaybackLyricTests: XCTestCase {
 
         // 播放导入曲：音频是原生字节 → Blob URL，歌词是配套 .lrc。
         tapOp("debug-import-play", readoutId: "debug-op-importplay", readoutLabel: "导入曲播放")
-        let play = try waitForReadout("debug-op-importplay", "导入曲播放 结果:", ["起点", "src=blob:"], ["未达成", "未完成"], timeout: 90)
+        let play = try waitForReadout("debug-op-importplay", "导入曲播放 结果:", ["起点", "backend=AVPlayer"], ["未达成", "未完成"], timeout: 90)
         record("播放导入曲", play)
         screenshot(named: "stage-import-\\(orientation)")
 
@@ -265,7 +265,7 @@ final class PlaybackLyricTests: XCTestCase {
         let libraryAgain = try waitForReadout("debug-op-library", "曲库 结果:", ["首", "歌词=有"], ["未达成", "未完成"], timeout: 60)
         record("重启后读曲库", libraryAgain)
         tapOp("debug-import-play", readoutId: "debug-op-importplay", readoutLabel: "导入曲播放")
-        let playAgain = try waitForReadout("debug-op-importplay", "导入曲播放 结果:", ["起点", "src=blob:"], ["未达成", "未完成"], timeout: 90)
+        let playAgain = try waitForReadout("debug-op-importplay", "导入曲播放 结果:", ["起点", "backend=AVPlayer"], ["未达成", "未完成"], timeout: 90)
         record("重启后播放导入曲", playAgain)
         screenshot(named: "stage-relaunch-\\(orientation)")
         log("导入验收 PASS | 设备 \\(UIDevice.current.name) | 方向 \\(orientation) | \\(libraryAgain) | \\(playAgain)")
@@ -273,13 +273,14 @@ final class PlaybackLyricTests: XCTestCase {
 
     /// 系统音频（HANDOFF「系统音频」）：后台音频会话、锁屏信息、遥控命令。
     /// 模拟器点不到控制中心和锁屏，所以命令由原生 FoliaAudio.simulateCommand 发出——
-    /// 它与真实 MPRemoteCommandCenter 的 target 走同一条 dispatch，命令回到页面之后
-    /// 依旧由页面 200ms 采样判定写成读数。真机锁屏/控制中心的实际操作留给业主。
+    /// 它与真实 MPRemoteCommandCenter 共用 AVPlayer，页面从原生时钟取样。
     func testLockScreenMediaControls() throws {
         currentTest = "系统音频"
         let orientation = applyOrientation()
-        XCTAssertTrue(tapUntilState("debug-play", "paused=0", timeout: 25),
-                      "点了「播放测试曲」但 debug-state 始终没有 paused=0，测试曲没播起来")
+        tapOp("debug-import", readoutId: "debug-op-import", readoutLabel: "导入")
+        _ = try waitForReadout("debug-op-import", "导入 结果:", ["歌词=有"], ["未达成", "未完成"], timeout: 75)
+        tapOp("debug-import-play", readoutId: "debug-op-importplay", readoutLabel: "导入曲播放")
+        _ = try waitForReadout("debug-op-importplay", "导入曲播放 结果:", ["起点", "backend=AVPlayer"], ["未达成", "未完成"], timeout: 90)
 
         // 后台音频会话 + 遥控命令注册 + Info.plist 的 UIBackgroundModes。
         tapOp("debug-audio", readoutId: "debug-op-audio", readoutLabel: "系统音频")
@@ -292,7 +293,7 @@ final class PlaybackLyricTests: XCTestCase {
         )
         record("启动系统音频", session)
 
-        // 遥控暂停：命令绕一圈原生再回到页面，音轨必须真的停下来。
+        // 遥控暂停必须停住 AVPlayer 的时钟。
         tapOp("debug-remote-pause", readoutId: "debug-op-remote", readoutLabel: "遥控")
         let remotePause = try waitForReadout("debug-op-remote", "遥控 结果:", ["已生效暂停", "paused=1"], ["等待中", "未达成", "未完成"], timeout: 25)
         record("遥控暂停", remotePause)
@@ -304,7 +305,7 @@ final class PlaybackLyricTests: XCTestCase {
         let remoteSeek = try waitForReadout("debug-op-remote", "遥控 结果:", ["已生效拖到10秒"], ["等待中", "未达成", "未完成"], timeout: 25)
         record("遥控拖动", remoteSeek)
 
-        // 锁屏信息：标题/进度/倍速由页面推给 MPNowPlayingInfoCenter，再读回来自检。
+        // 锁屏信息来自 AVPlayer，核对标题、位置和速率。
         tapOp("debug-lockinfo", readoutId: "debug-op-lockinfo", readoutLabel: "锁屏信息")
         let nowPlaying = try waitForReadout("debug-op-lockinfo", "锁屏信息 结果:", ["title=", "elapsed=", "rate="], ["等待中", "未完成"], timeout: 25)
         record("锁屏信息", nowPlaying)
