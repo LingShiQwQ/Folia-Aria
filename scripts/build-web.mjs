@@ -15,6 +15,7 @@ const PINNED_SHA = 'a82d000d077e4731427bff895db5dc6b3c3c8c7b';
 const HARNESS_MARKER = 'folia-ios-debug-harness';
 const AUDIO_MARKER = 'folia-ios-audio';
 const SONNET_MARKER = 'folia-ios-sonnet';
+const LIFECYCLE_MARKER = 'folia-ios-lifecycle';
 // Sonnet 移动样式参照提交（Folia-CE/folia-sonnet），写进构建证据里方便回溯。
 const SONNET_SHA = '7bc025c19827cf8f8683cb6ec27b56c8b5639a47';
 const DIST = path.join(REF, 'dist');
@@ -95,13 +96,19 @@ function stripMarkerBlock(content, marker) {
 entry = stripMarkerBlock(entry, HARNESS_MARKER);
 entry = stripMarkerBlock(entry, AUDIO_MARKER);
 entry = stripMarkerBlock(entry, SONNET_MARKER);
+entry = stripMarkerBlock(entry, LIFECYCLE_MARKER);
 const patch = `\n// ${HARNESS_MARKER}:begin 第三步验收调试台，只在 VITE_FOLIA_FIXTURE=1 时装载。\nif (import.meta.env.VITE_FOLIA_FIXTURE === '1') {\n    // 首启会弹版本更新、播放入口选择、凝彩引导，都会挡住舞台：在 bootstrap 求值前标记为已看过。\n    localStorage.setItem('folia_last_seen_guide_version', '0.8.2');\n    localStorage.setItem('folia_last_seen_ponder_onboarding_version', '0.8.2');\n    localStorage.setItem('playback_entry_view_chosen', 'true');\n    localStorage.setItem('playback_entry_view', 'player');\n    localStorage.setItem('library_suite_prompt_seen', 'true');\n    localStorage.setItem('folia_local_folder_access_checked', 'true');\n    localStorage.setItem('visualizer_mode', 'classic');\n    void import('./debug/foliaIosHarness').then((m) => m.installFoliaDebugHarness());\n}\n// ${HARNESS_MARKER}:end\n` + `\n// ${AUDIO_MARKER}:begin iOS 系统音频桥：检测到原生插件才装载，浏览器里零影响。\nif ((window as unknown as { Capacitor?: { Plugins?: Record<string, unknown> } }).Capacitor?.Plugins?.FoliaAudio) {\n    void import('./services/iosAudioBridge').then((m) => m.installIosAudioBridge());\n}\n// ${AUDIO_MARKER}:end\n`;
 // Sonnet 预览样式块：只有 FOLIA_IOS_LAYOUT=sonnet 的构建才有这一段；CSS 静态导入排在
 // bootstrap 动态导入之前，标记在 React 挂载前写好。浏览器里可用 ?sonnet=1 自查样式。
 const sonnetPatch = sonnetLayout
     ? `\n// ${SONNET_MARKER}:begin Sonnet 移动样式预览（构建参数 FOLIA_IOS_LAYOUT=sonnet）。\nimport './iosSonnet.css';\nif (import.meta.env.VITE_FOLIA_IOS_LAYOUT === 'sonnet' && (window.location.search.includes('sonnet=1') || (window as unknown as { Capacitor?: { getPlatform?: () => string } }).Capacitor?.getPlatform?.() === 'ios')) {\n    document.documentElement.dataset.foliaIosLayout = 'sonnet';\n}\n// ${SONNET_MARKER}:end\n`
     : '';
-fs.writeFileSync(entryPath, entry + patch + sonnetPatch, 'utf8');
+const lifecyclePatch = `// ${LIFECYCLE_MARKER}:begin
+import { installIosLifecycleTrace } from './services/iosLocalMusic';
+installIosLifecycleTrace();
+// ${LIFECYCLE_MARKER}:end
+`;
+fs.writeFileSync(entryPath, lifecyclePatch + entry + patch + sonnetPatch, 'utf8');
 console.log(`  public/debug/{m2-sync.wav,m2-sync.lrc} + src/debug/foliaIosHarness.tsx ✓`);
 
 // WKWebView 里 fetch('/debug/...') 返回 HTTP 0（包内静态资源走自定义 scheme，不是 http），
@@ -555,7 +562,7 @@ replaceMobileAnchor(homeActions, 'const imported = await port.importFolder();\n 
 const bravaisStage = 'src/library/suites/bravais/BravaisStage.tsx';
 replaceMobileAnchor(bravaisStage, "import { resolveCurrentLayer, useBravaisStageStore } from './bravaisStageStore';",
     `import { resolveCurrentLayer, useBravaisStageStore } from './bravaisStageStore';
-import { isIosNativeRuntime } from '../../../services/iosLocalMusic';
+import { isIosNativeRuntime, traceIosBravaisClick } from '../../../services/iosLocalMusic';
 import { collectionKey } from '../../core/collection/collectionIdentity';
 import { LOCAL_ALL_SONGS_ID } from '../../core/home/localHomeModel';`);
 replaceMobileAnchor(bravaisStage, 'const BravaisStage: React.FC<LibrarySuiteStageProps> = ({',
@@ -566,9 +573,111 @@ replaceMobileAnchor(bravaisStage, '    }, [displayRef]);\n    // 定位到墙上
         if (showIosSongList && useBravaisUiStore.getState().panelFor !== iosSongListKey) openList();
     }, [openList, showIosSongList]);
     // 定位到墙上的一份`);
+replaceMobileAnchor(bravaisStage, '        play: itemKey => displayRef.current?.layer.onPlayItem?.(itemKey),',
+    `        play: itemKey => {
+            const layer = displayRef.current?.layer;
+            if (!layer?.onPlayItem) return;
+            if (isIosNativeRuntime() && layer.keepListOnPlay) {
+                const click = traceIosBravaisClick(itemKey, layer.key, useBravaisUiStore.getState().panelFor);
+                layer.onPlayItem(itemKey, { shouldNavigateToPlayer: false, iosBravaisClickId: click });
+                return;
+            }
+            layer.onPlayItem(itemKey);
+        },`);
+const bravaisLayer = 'src/library/suites/bravais/bravaisLayer.ts';
+replaceMobileAnchor(bravaisLayer, "import type { BravaisLayerShape } from './bravaisWallShape';",
+    "import type { BravaisLayerShape } from './bravaisWallShape';\nimport type { PlaybackNavigationOptions } from '../../../types/appPlayback';");
+replaceMobileAnchor(bravaisLayer, '    onPlayItem?: (key: string) => void;',
+    '    keepListOnPlay?: boolean;\n    onPlayItem?: (key: string, options?: PlaybackNavigationOptions) => void;');
+const bravaisCollection = 'src/library/suites/bravais/BravaisCollection.tsx';
+replaceMobileAnchor(bravaisCollection, "import type { SongResult } from '../../../types';",
+    "import type { SongResult } from '../../../types';\nimport type { PlaybackNavigationOptions } from '../../../types/appPlayback';");
+replaceMobileAnchor(bravaisCollection, '            onPlayItem: (key: string) => {',
+    '            onPlayItem: (key: string, options?: PlaybackNavigationOptions) => {');
+replaceMobileAnchor(bravaisCollection, '                latest.current.actions.playTrack(track);',
+    '                latest.current.actions.playTrack(track, options);');
+replaceMobileAnchor(bravaisCollection, '        onPlayItem: callbacks.onPlayItem,',
+    "        keepListOnPlay: collection.source === 'local',\n        onPlayItem: callbacks.onPlayItem,");
+replaceMobileAnchor(bravaisCollection, '    }), [callbacks, entries, focus.initialKey,',
+    '    }), [callbacks, collection.source, entries, focus.initialKey,');
+
+const collectionActions = 'src/library/core/collection/mutations/useCollectionActions.ts';
+replaceMobileAnchor(collectionActions, "import type { SongResult } from '../../../../types';",
+    "import type { SongResult } from '../../../../types';\nimport type { PlaybackNavigationOptions } from '../../../../types/appPlayback';");
+replaceMobileAnchor(collectionActions, '    playTrack: (track: SongResult) => void;',
+    '    playTrack: (track: SongResult, options?: PlaybackNavigationOptions) => void;');
+replaceMobileAnchor(collectionActions, '        playTrack: (track: SongResult) => latest.current.port.playTrack(track, latest.current.view.contextTracks),',
+    '        playTrack: (track: SongResult, options?: PlaybackNavigationOptions) => latest.current.port.playTrack(track, latest.current.view.contextTracks, options),');
+const libraryPorts = 'src/library/core/shared/ports.contract.ts';
+replaceMobileAnchor(libraryPorts, "import type { SongResult, StatusMessage } from '../../../types';",
+    "import type { SongResult, StatusMessage } from '../../../types';\nimport type { PlaybackNavigationOptions } from '../../../types/appPlayback';");
+replaceMobileAnchor(libraryPorts, '    playTrack(track: SongResult, queue: SongResult[]): void;',
+    '    playTrack(track: SongResult, queue: SongResult[], options?: PlaybackNavigationOptions): void;');
+replaceMobileAnchor('src/library/app/createLibraryPlaybackPort.ts', '    playTrack: (track, queue) => surface.onPlaySong(track, queue),',
+    '    playTrack: (track, queue, options) => surface.onPlaySong(track, queue, undefined, undefined, options),');
+replaceMobileAnchor('src/library/app/GridViewOverlayHost.tsx',
+    '                onPlaySong: (track, queue) => surfaceProps.onPlaySong(track, queue, false, selectedCollection),',
+    '                onPlaySong: (track, queue, _asFm, _from, options) => surfaceProps.onPlaySong(track, queue, false, selectedCollection, options),');
+const libraryHomeContract = 'src/library/core/home/home.contract.ts';
+replaceMobileAnchor(libraryHomeContract, "import type { FoliaPlaylistSummary } from '../../../types/foliaPlaylist';",
+    "import type { FoliaPlaylistSummary } from '../../../types/foliaPlaylist';\nimport type { PlaybackNavigationOptions } from '../../../types/appPlayback';");
+replaceMobileAnchor(libraryHomeContract, 'from?: GridViewCollectionDescriptor) => void;',
+    'from?: GridViewCollectionDescriptor, options?: PlaybackNavigationOptions) => void;');
+const homeModel = 'src/components/app/home/buildHomeModel.ts';
+replaceMobileAnchor(homeModel, "import type { SongResult, StageSource } from '../../../types';",
+    "import type { SongResult, StageSource } from '../../../types';\nimport type { PlaybackNavigationOptions } from '../../../types/appPlayback';");
+replaceMobileAnchor(homeModel, '    playSong: (song: SongResult, queue?: SongResult[], isFmCall?: boolean) => void;',
+    '    playSong: (song: SongResult, queue?: SongResult[], isFmCall?: boolean, options?: PlaybackNavigationOptions) => void;');
+replaceMobileAnchor(homeModel, '            onPlaySong: (song, queue, isFmCall, from) => {',
+    '            onPlaySong: (song, queue, isFmCall, from, options) => {');
+replaceMobileAnchor(homeModel, '                playSong(song, queue, isFmCall);', '                playSong(song, queue, isFmCall, options);');
+
+const appNavigation = 'src/hooks/useAppNavigation.ts';
+replaceMobileAnchor(appNavigation, "import { useAppViewStore } from '../stores/useAppViewStore';",
+    "import { useAppViewStore } from '../stores/useAppViewStore';\nimport { isIosNativeRuntime, traceIosLifecycle } from '../services/iosLocalMusic';");
+replaceMobileAnchor(appNavigation, '    const restoreHistoryState = useCallback((state: NavigationHistoryState) => {',
+    `    const restoreHistoryState = useCallback((state: NavigationHistoryState) => {
+        if (isIosNativeRuntime()) {
+            traceIosLifecycle(\`app:route view=\${state.view} index=\${getAppHistoryIndex(state)} collections=\${state.collection?.stack.length ?? 0}\`);
+        }`);
+const bootstrap = 'src/bootstrap.tsx';
+replaceMobileAnchor(bootstrap, "import { installNativeDragGuard } from './utils/nativeDragGuard';",
+    "import { installNativeDragGuard } from './utils/nativeDragGuard';\nimport { isIosNativeRuntime, traceIosLifecycle } from './services/iosLocalMusic';");
+replaceMobileAnchor(bootstrap, '        noteFoliumFirstScreenMounted();',
+    `        if (isIosNativeRuntime()) {
+            traceIosLifecycle('app:mounted');
+        }
+        noteFoliumFirstScreenMounted();`);
+
 const bravaisList = 'src/library/suites/bravais/BravaisListPanel.tsx';
+replaceMobileAnchor(bravaisList, "import React, { useEffect, useMemo } from 'react';",
+    "import React, { useEffect, useLayoutEffect, useMemo } from 'react';");
+replaceMobileAnchor(bravaisList, "import { List, useListRef, type RowComponentProps } from 'react-window';",
+    "import { List, useListCallbackRef, type RowComponentProps } from 'react-window';");
 replaceMobileAnchor(bravaisList, "import { useTranslation } from 'react-i18next';",
     "import { useTranslation } from 'react-i18next';\nimport { isIosNativeRuntime } from '../../../services/iosLocalMusic';");
+replaceMobileAnchor(bravaisList, 'export const BRAVAIS_LIST_ROW_HEIGHT = 44;',
+    'export const BRAVAIS_LIST_ROW_HEIGHT = 44;\n\nconst iosListScrollPositions = new Map<string, number>();');
+replaceMobileAnchor(bravaisList, '    const listRef = useListRef(null);',
+    '    const [list, setList] = useListCallbackRef(null);');
+replaceMobileAnchor(bravaisList, '    const items = layer.items;',
+    `    const items = layer.items;
+    const rememberScroll = isIosNativeRuntime() && layer.keepListOnPlay;
+    const scrollElement = list?.element;
+    useLayoutEffect(() => {
+        if (rememberScroll && scrollElement) {
+            scrollElement.scrollTop = iosListScrollPositions.get(layer.key) ?? 0;
+        }
+    }, [rememberScroll, layer.key, scrollElement]);`);
+replaceMobileAnchor(bravaisList, '        if (!wallHoverKey) return;',
+    "        if (!wallHoverKey || (rememberScroll && !window.matchMedia('(hover: hover)').matches)) return;");
+replaceMobileAnchor(bravaisList, "        if (index >= 0) listRef.current?.scrollToRow({ index, align: 'smart', behavior: 'smooth' });\n    }, [items, listRef, wallHoverKey]);",
+    "        if (index >= 0) list?.scrollToRow({ index, align: 'smart', behavior: 'smooth' });\n    }, [items, list, rememberScroll, wallHoverKey]);");
+replaceMobileAnchor(bravaisList, '                        listRef={listRef}',
+    `                        listRef={setList}
+                        onScroll={rememberScroll ? event => {
+                            iosListScrollPositions.set(layer.key, event.currentTarget.scrollTop);
+                        } : undefined}`);
 replaceMobileAnchor(bravaisList, '    const classes = [', "    const playOnTap = isIosNativeRuntime() && item.kind === 'track';\n    const classes = [");
 replaceMobileAnchor(bravaisList, '            onClick={() => actions.locate(item.key)}\n            onDoubleClick={() => actions.play(item.key)}',
     '            onClick={() => playOnTap ? actions.play(item.key) : actions.locate(item.key)}\n            onDoubleClick={playOnTap ? undefined : () => actions.play(item.key)}');

@@ -49,6 +49,7 @@ export const usePlaybackStore = create`);
 
     const navigationTypes = 'src/types/appPlayback.ts';
     replace(navigationTypes, 'export type PlaybackNavigationOptions = {', `export type PlaybackNavigationOptions = {
+    iosBravaisClickId?: number;
     /** Adopt the item AVPlayer already advanced to while the page was suspended. */
     iosAdoptGeneration?: number;
     iosQueueItemId?: string;
@@ -60,7 +61,8 @@ export const usePlaybackStore = create`);
     replace(fromQueue, 'const pauseWhatIsSounding = (audio: HTMLAudioElement | null) => {',
         'const pauseWhatIsSounding = (audio: HTMLAudioElement | null) => {\n    if (controlIosPlayback(\'pause\')) return;');
     replace(fromQueue, "'startAtSec' | 'autoplay' | 'quietLoadedToast'> = {",
-        `'startAtSec' | 'autoplay' | 'quietLoadedToast' | 'iosAdoptGeneration' | 'iosQueueItemId' | 'iosHandoffSequence'> = {
+        `'startAtSec' | 'autoplay' | 'quietLoadedToast' | 'iosAdoptGeneration' | 'iosQueueItemId' | 'iosHandoffSequence' | 'iosBravaisClickId'> = {
+            iosBravaisClickId: options.iosBravaisClickId,
             iosAdoptGeneration: options.iosAdoptGeneration,
             iosQueueItemId: options.iosQueueItemId ?? song.iosQueueItemId,
             iosHandoffSequence: options.iosHandoffSequence,`);
@@ -126,6 +128,7 @@ export const usePlaybackStore = create`);
             startIosNativeTrack(playingSong, nativeRef, start.startAtSec, autoplay, {
                 adoptGeneration: options.iosAdoptGeneration,
                 queueItemId: playingSong.iosQueueItemId,
+                bravaisClickId: options.iosBravaisClickId,
             });
         } else if ('file' in audio) {`);
     replace(local, '        if (finalQueue.length > 0) {\n            void prefetchNearbySongs(initialMeta.unifiedSong',

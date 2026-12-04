@@ -112,6 +112,26 @@ export function traceIosLifecycle(message: string): void {
     void nativePlugin()?.trace?.({ line }).catch(() => undefined);
 }
 
+export function installIosLifecycleTrace(): void {
+    if (!isIosNativeRuntime()) return;
+    traceIosLifecycle('document:start');
+    window.addEventListener('error', event => {
+        traceIosLifecycle(`document:error ${JSON.stringify(event.message)}`);
+    });
+    window.addEventListener('unhandledrejection', event => {
+        const message = event.reason instanceof Error ? event.reason.message : String(event.reason);
+        traceIosLifecycle(`document:unhandled-rejection ${JSON.stringify(message)}`);
+    });
+}
+
+let bravaisClickSequence = 0;
+
+export function traceIosBravaisClick(itemKey: string, layerKey: string, panelKey: string | null): number {
+    const clickId = ++bravaisClickSequence;
+    traceIosLifecycle(`bravais:play click=${clickId} item=${JSON.stringify(itemKey)} layer=${JSON.stringify(layerKey)} panel=${JSON.stringify(panelKey)}`);
+    return clickId;
+}
+
 /** 步骤日志同时进控制台和 window 数组，供自动化断言导入到底走到哪一步。 */
 export function noteNativeStep(message: string): void {
     const line = `${LOG_PREFIX} ${message}`;
