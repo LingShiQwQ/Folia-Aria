@@ -53,6 +53,7 @@ final class FoliaNativePlayback {
     private var automaticallySelected = false
     private var error: String?
     private var pendingSeek: Seek?
+    private var seekResult: (seek: Seek, phase: String)?
     private var firstProgress: (seek: Seek, actual: Double)?
     private struct QueueItem {
         let track: FoliaPlaybackTrack
@@ -95,7 +96,7 @@ final class FoliaNativePlayback {
         queueEndReported = false
         if seconds.isFinite, seconds > 0 {
             seekSerial += 1
-            pendingSeek = Seek(id: "start-\(generation)", serial: seekSerial, target: seconds, positionBefore: seconds)
+            pendingSeek = Seek(id: "start-\(generation)", serial: seekSerial, target: seconds, positionBefore: 0)
         }
         emit()
         guard let ref = track.ref else { return }
@@ -201,10 +202,11 @@ final class FoliaNativePlayback {
         guard seconds.isFinite, track != nil, error == nil else { return }
         let before = pendingSeek?.positionBefore ?? position
         if let previous = pendingSeek { trace("superseded", seek: previous, at: position) }
-        player.currentItem?.cancelPendingSeeks()
         seekSerial += 1
-        let seek = Seek(id: id, serial: seekSerial, target: seconds, positionBefore: before)
+        let seek = Seek(id: id, serial: seekSerial, target: clampedPosition(seconds), positionBefore: before)
         pendingSeek = seek
+        seekResult = nil
+        player.currentItem?.cancelPendingSeeks()
         firstProgress = nil
         ended = false
         queueEndReported = false
@@ -241,11 +243,18 @@ final class FoliaNativePlayback {
         else { state = "paused" }
         var data: [String: Any] = [
             "trackId": track.id, "ref": track.ref ?? "", "generation": generation, "sequence": sequence,
-            "state": state, "position": pendingSeek?.positionBefore ?? position, "duration": duration,
+            "state": state, "position": pendingSeek?.positionBefore
+                ?? (seekResult?.phase == "failed" ? seekResult?.seek.positionBefore : nil) ?? position,
+            "duration": duration,
             "rate": state == "playing" ? Double(player.rate) : 0,
             "wantsPlayback": wantsPlayback, "automatic": automaticallySelected,
             "queueEnded": queueEndReported, "interrupted": interrupted
         ]
+        if let pendingSeek {
+            data["seek"] = seekPayload(pendingSeek, phase: "pending")
+        } else if let seekResult {
+            data["seek"] = seekPayload(seekResult.seek, phase: seekResult.phase)
+        }
         if let error { data["error"] = error }
         if let queueItemId { data["queueItemId"] = queueItemId }
         if let handoff {
@@ -264,6 +273,14 @@ final class FoliaNativePlayback {
     private var duration: Double {
         let value = player.currentItem?.duration.seconds ?? 0
         return value.isFinite && value > 0 ? value : track?.duration ?? 0
+    }
+
+    private func clampedPosition(_ seconds: Double) -> Double {
+        max(0, duration > 0 ? min(duration, seconds) : seconds)
+    }
+
+    private func seekPayload(_ seek: Seek, phase: String) -> [String: Any] {
+        ["id": seek.id, "serial": seek.serial, "target": clampedPosition(seek.target), "phase": phase]
     }
 
     private func emit() {
@@ -364,7 +381,7 @@ final class FoliaNativePlayback {
     private func performSeek(_ seek: Seek) {
         guard let item = player.currentItem else { return }
         let id = generation
-        let target = max(0, duration > 0 ? min(duration, seek.target) : seek.target)
+        let target = clampedPosition(seek.target)
         // One seek with a symmetric 20 ms tolerance. Measure actual landing on device.
         let tolerance = CMTime(value: 20, timescale: 1000)
         player.seek(to: CMTime(seconds: target, preferredTimescale: 1000),
@@ -373,11 +390,13 @@ final class FoliaNativePlayback {
                 guard let self, let item, self.generation == id, self.player.currentItem === item,
                       self.pendingSeek?.serial == seek.serial else { return }
                 self.pendingSeek = nil
+                self.seekResult = (seek, finished ? "completed" : "cancelled")
                 let actual = self.position
                 self.trace(finished ? "completed" : "cancelled", seek: seek, at: actual)
                 if finished { self.firstProgress = (seek, actual) }
                 let end = item.duration.seconds
                 if finished, self.wantsPlayback, end.isFinite, end > 0, target >= end, actual >= end - 0.001 {
+                    self.emit()
                     self.onEnd()
                     return
                 }
@@ -394,7 +413,12 @@ final class FoliaNativePlayback {
     }
 
     private func fail(_ message: String) {
+        let failedSeek = pendingSeek
         discardItem()
+        if let failedSeek {
+            seekResult = (failedSeek, "failed")
+            trace("failed", seek: failedSeek, at: failedSeek.positionBefore)
+        }
         wantsPlayback = false
         ready = false
         error = message
@@ -408,8 +432,9 @@ final class FoliaNativePlayback {
     }
 
     private func discardItem() {
-        if let pendingSeek { trace("superseded", seek: pendingSeek, at: position) }
+        if let pendingSeek, error == nil { trace("discarded", seek: pendingSeek, at: position) }
         pendingSeek = nil
+        seekResult = nil
         firstProgress = nil
         observation = nil
         controlObservation = nil

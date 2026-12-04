@@ -78,8 +78,21 @@ pbx = after(pbx, '/* Begin PBXBuildFile section */\n', `\t\t${S.scanTestsBuildFi
 pbx = after(pbx, '/* Begin PBXFileReference section */\n', `\t\t${S.scanTestsFileRef} /* DirectoryScanTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectoryScanTests.swift; sourceTree = "<group>"; };\n\t\t${S.scanSourceFileRef} /* FoliaDirectoryScan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../App/FoliaDirectoryScan.swift"; sourceTree = "<group>"; };\n`);
 pbx = after(pbx, `\t\t\t\t${T.testFileRef} /* PlaybackLyricTests.swift */,\n`, `\t\t\t\t${S.scanTestsFileRef} /* DirectoryScanTests.swift */,\n\t\t\t\t${S.scanSourceFileRef} /* FoliaDirectoryScan.swift */,\n`);
 pbx = after(pbx, `\t\t\t\t${T.testBuildFile} /* PlaybackLyricTests.swift in Sources */,\n`, `\t\t\t\t${S.scanTestsBuildFile} /* DirectoryScanTests.swift in Sources */,\n\t\t\t\t${S.scanSourceBuildFile} /* FoliaDirectoryScan.swift in Sources */,\n`);
+
+for (const { name, ref, build, source } of [
+    { name: 'NowPlayingProgressTests.swift', ref: 'FA1300000000000000000005', build: 'FA1300000000000000000006' },
+    { name: 'FoliaNowPlayingProgress.swift', ref: 'FA1300000000000000000007', build: 'FA1300000000000000000008', source: '../App/' },
+]) {
+    if (!fs.existsSync(path.join(testsDir, source ?? '', name))) throw new Error(`测试缺少文件: ${name}`);
+    pbx = after(pbx, '/* Begin PBXBuildFile section */\n',
+        `\t\t${build} /* ${name} in Sources */ = {isa = PBXBuildFile; fileRef = ${ref} /* ${name} */; };\n`);
+    pbx = after(pbx, '/* Begin PBXFileReference section */\n',
+        `\t\t${ref} /* ${name} */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "${source ?? ''}${name}"; sourceTree = "<group>"; };\n`);
+    pbx = after(pbx, `\t\t\t\t${T.testFileRef} /* PlaybackLyricTests.swift */,\n`, `\t\t\t\t${ref} /* ${name} */,\n`);
+    pbx = after(pbx, `\t\t\t\t${T.testBuildFile} /* PlaybackLyricTests.swift in Sources */,\n`, `\t\t\t\t${build} /* ${name} in Sources */,\n`);
+}
 fs.writeFileSync(pbxPath, pbx, 'utf8');
-console.log('[ok] AppTests 已包含 DirectoryScanTests.swift 与 FoliaDirectoryScan.swift');
+console.log('[ok] AppTests 已接入目录扫描与锁屏进度测试');
 
 fs.mkdirSync(schemeDir, { recursive: true });
 fs.writeFileSync(path.join(schemeDir, 'App.xcscheme'), scheme(), 'utf8');

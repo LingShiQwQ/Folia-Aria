@@ -2,7 +2,7 @@
 // src/services/iosLocalMusic.ts，配合 localMusicService.ts 的原生分支使用。
 //
 // 共享目录记录只保存来源标识和相对路径，播放时读取原文件。旧库的平面 ref 仍可读取。
-import type { LocalSong } from '../types';
+import type { LocalSong, SongResult } from '../types';
 import { serializeEnhancedLrc } from '../utils/lyrics/enhancedLrcSerializer';
 
 export interface FoliaNativeTrack {
@@ -44,6 +44,10 @@ export interface FoliaFolderResult {
     failures: Array<{ file: string; error: string }>;
 }
 
+export type IosFolderImportOutcome =
+    | { kind: 'cancelled' | 'failed' }
+    | { kind: 'imported'; snapshot: Promise<LocalSong[]> };
+
 export interface FoliaLibraryFile {
     ref: string;
     size: number;
@@ -55,7 +59,8 @@ interface FoliaLocalPlugin {
     pickFolder?: (options?: { sourceID?: string }) => Promise<FoliaFolderResult>;
     trace?: (options: { line: string }) => Promise<void>;
     readFile?: (options: { ref: string }) => Promise<{ ref: string; data: string; size: number }>;
-    writeMatch?: (options: { id: string; fileName: string; metadata?: string; lyrics?: string; cover?: string; ext?: string }) => Promise<void>;
+    searchMatchMetadata?: (options: { query: string; limit: number }) => Promise<{ tracks: DeezerTrack[] }>;
+    writeMatch?: (options: { id: string; fileName: string; part: MatchPart; metadata?: string; lyrics?: string; cover?: string; ext?: string; removeCover?: boolean }) => Promise<void>;
     listLibrary?: () => Promise<{ files: FoliaLibraryFile[] }>;
     importFixture?: (options?: { audioName?: string; lyricName?: string }) => Promise<FoliaPickResult>;
     removeTrack?: (options: { ref: string }) => Promise<{ removed: boolean; ref: string }>;
@@ -74,6 +79,31 @@ function nativePlugin(): FoliaLocalPlugin | null {
 /** 只在真的注入过原生插件时成立；Windows 浏览器验证时由测试代码注入同名假插件。 */
 export function isIosNativeRuntime(): boolean {
     return nativePlugin() !== null;
+}
+
+interface DeezerTrack {
+    id: number;
+    title: string;
+    duration?: number;
+    artist?: { id: number; name: string };
+    album?: { id: number; title: string; cover_medium?: string };
+}
+
+export async function searchIosMatchMetadata(query: string, limit: number): Promise<SongResult[]> {
+    const plugin = nativePlugin();
+    if (!plugin?.searchMatchMetadata) throw new Error('Deezer search requires the iOS match bridge');
+    const { tracks } = await plugin.searchMatchMetadata({ query: query.replace(/\s+-\s+/g, ' '), limit });
+    return tracks.filter(track => Number.isSafeInteger(track.id) && track.title).map(track => ({
+        id: track.id,
+        name: track.title,
+        artists: track.artist?.name ? [{ id: track.artist.id, name: track.artist.name }] : [],
+        album: {
+            id: track.album?.id ?? 0,
+            name: track.album?.title ?? '',
+            coverUrl: track.album?.cover_medium,
+        },
+        durationMs: (track.duration ?? 0) * 1000,
+    }));
 }
 
 export function traceIosLifecycle(message: string): void {
@@ -248,36 +278,116 @@ export function buildNativeSong(track: FoliaNativeTrack, meta: { title?: string;
     };
 }
 
-const pendingExports = new Map<string, Promise<void>>();
+const matchParts = ['metadata', 'lyrics', 'cover'] as const;
+export type MatchPart = typeof matchParts[number];
+type MatchOutput = { part: MatchPart; state: 'written' | 'absent' | 'failed' };
+const pendingExports = new Map<string, Promise<MatchOutput[]>>();
+const exportBySong = new WeakMap<LocalSong, Promise<MatchOutput[]>>();
 
-/** Dexie 提交成功后镜像匹配结果。同一曲目的写入按提交顺序执行。 */
-export function exportIosMatch(song: LocalSong | undefined): void {
-    if (typeof window === 'undefined' || !song?.nativeAudioRef) return;
-    const plugin = nativePlugin();
-    if (!plugin?.writeMatch || (!song.onlineMetadata && !song.matchedLyrics && !song.matchedIsPureMusic)) return;
-    const { id, fileName } = song;
-    const work = (pendingExports.get(id) ?? Promise.resolve()).then(async () => {
-        const metadata = JSON.stringify({ fileName, title: song.title, onlineMetadata: song.onlineMetadata,
-            lyricSource: song.matchedLyricsSource, lyricSongId: song.matchedLyricsSongId,
-            instrumental: song.matchedIsPureMusic }, null, 2);
-        const lyrics = song.matchedLyrics ? serializeEnhancedLrc(song.matchedLyrics) : undefined;
-        await plugin.writeMatch!({ id, fileName, metadata, lyrics });
-        const url = song.onlineMetadata?.coverUrl;
-        if (!url) return;
-        const { fetchCoverBlob } = await import('./coverCache');
-        const image = await fetchCoverBlob(url);
-        const extensions: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png',
-            'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif' };
-        const ext = extensions[image.type.split(';')[0].toLowerCase()];
-        if (!ext || !image.size || image.size > 16 * 1024 * 1024) return;
-        const cover = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result).split(',')[1]);
-            reader.onerror = () => reject(reader.error);
-            reader.readAsDataURL(image);
-        });
-        await plugin.writeMatch!({ id, fileName, cover, ext });
-    }).catch(error => noteNativeStep(`导出匹配文件失败 ${fileName}：${String(error)}`));
+async function writeMatchPart(
+    plugin: FoliaLocalPlugin, song: LocalSong, part: MatchPart,
+): Promise<MatchOutput> {
+    const request = { id: song.id, fileName: song.fileName, part };
+    const write = (value: Partial<Parameters<NonNullable<FoliaLocalPlugin['writeMatch']>>[0]>) => {
+        if (!plugin.writeMatch) throw new Error('Missing iOS match export bridge');
+        return plugin.writeMatch({ ...request, ...value });
+    };
+    try {
+        if (part === 'metadata') {
+            const metadata = JSON.stringify({ fileName: song.fileName, title: song.title, onlineMetadata: song.onlineMetadata,
+                useOnlineCover: song.useOnlineCover, lyricsSource: song.lyricsSource,
+                lyricSource: song.matchedLyricsSource, lyricSongId: song.matchedLyricsSongId,
+                instrumental: song.matchedIsPureMusic }, null, 2);
+            await write({ metadata });
+        } else if (part === 'lyrics') {
+            const lyrics = song.matchedLyrics && (song.lyricsSource === 'online' || song.lyricsSource === undefined)
+                ? serializeEnhancedLrc(song.matchedLyrics) : undefined;
+            await write({ lyrics });
+            if (!lyrics) return { part, state: 'absent' };
+        } else {
+            const url = song.useOnlineCover !== false ? song.onlineMetadata?.coverUrl : undefined;
+            if (!url) {
+                if (song.useOnlineCover === false) await write({ removeCover: true });
+                return { part, state: 'absent' };
+            }
+            const { fetchCoverBlob } = await import('./coverCache');
+            const image = await fetchCoverBlob(url);
+            const extensions: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png',
+                'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif' };
+            const ext = extensions[image.type.split(';')[0].toLowerCase()];
+            if (!ext || !image.size || image.size > 16 * 1024 * 1024) throw new Error('Unsupported or oversized cover');
+            const cover = await new Promise<string>((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(String(reader.result).split(',')[1]);
+                reader.onerror = () => reject(reader.error);
+                reader.readAsDataURL(image);
+            });
+            await write({ cover, ext });
+        }
+        return { part, state: 'written' };
+    } catch (error) {
+        noteNativeStep(`导出匹配文件失败 id=${song.id} part=${part}：${String(error)}`);
+        return { part, state: 'failed' };
+    }
+}
+
+/** 同一曲目的完整导出和重试共用队列。 */
+function queueMatchExport(id: string, run: () => Promise<MatchOutput[]>) {
+    const work = (pendingExports.get(id) ?? Promise.resolve([])).then(run);
     pendingExports.set(id, work);
-    void work.then(() => { if (pendingExports.get(id) === work) pendingExports.delete(id); });
+    void work.finally(() => { if (pendingExports.get(id) === work) pendingExports.delete(id); });
+    return work;
+}
+
+export function exportIosMatch(song: LocalSong | undefined): void {
+    const plugin = nativePlugin();
+    if (!plugin || !song?.nativeAudioRef) return;
+    const work = queueMatchExport(song.id, async () => {
+        const outputs: MatchOutput[] = [];
+        for (const part of matchParts) outputs.push(await writeMatchPart(plugin, song, part));
+        return outputs;
+    });
+    exportBySong.set(song, work);
+}
+
+export interface IosMatchExport {
+    title: string;
+    result: Promise<MatchOutput[]>;
+    retry: (part: MatchPart) => Promise<MatchOutput>;
+}
+
+let exportNotice: IosMatchExport | null = null;
+const exportListeners = new Set<() => void>();
+export function getIosMatchExport() { return exportNotice; }
+export function subscribeIosMatchExport(listener: () => void) {
+    exportListeners.add(listener);
+    return () => { exportListeners.delete(listener); };
+}
+export function dismissIosMatchExport() {
+    exportNotice = null;
+    exportListeners.forEach(listener => listener());
+}
+
+export function reportIosMatchExport(song: LocalSong | undefined): void {
+    const plugin = nativePlugin();
+    const result = song && exportBySong.get(song);
+    if (!plugin || !song || !result) return;
+    exportNotice = {
+        title: song.title,
+        result,
+        async retry(part) {
+            const [output] = await queueMatchExport(song.id, async () => {
+                try {
+                    const { readLocalSong } = await import('./repositories/localSongRepository');
+                    const latest = await readLocalSong(song.id);
+                    if (latest?.nativeAudioRef) return [await writeMatchPart(plugin, latest, part)];
+                } catch (error) {
+                    noteNativeStep(`读取匹配记录失败 id=${song.id}：${String(error)}`);
+                }
+                return [{ part, state: 'failed' }];
+            });
+            return output;
+        },
+    };
+    exportListeners.forEach(listener => listener());
 }

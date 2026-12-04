@@ -9,9 +9,43 @@ export function patchNativeAudio(replace) {
 
     const adapters = 'src/services/playbackAdapters.ts';
     const types = 'src/types.ts';
-    replace(types, '  durationMs: number;\n  isPureMusic?: boolean;', '  durationMs: number;\n  iosAudioRef?: string;\n  isPureMusic?: boolean;');
+    replace(types, '  durationMs: number;\n  isPureMusic?: boolean;', '  durationMs: number;\n  iosAudioRef?: string;\n  iosQueueItemId?: string;\n  isPureMusic?: boolean;');
     replace(adapters, '        sourceRef: { kind: \'local\', mediaId: localSong.id },',
         '        sourceRef: { kind: \'local\', mediaId: localSong.id },\n        iosAudioRef: localSong.nativeAudioRef,');
+
+    const store = 'src/stores/usePlaybackStore.ts';
+    imports(store, "import { create } from 'zustand';", 'identifyIosQueue', '../services/iosQueueItems');
+    imports(store, "import { create } from 'zustand';", 'getPlaybackSongKey', '../utils/appPlaybackGuards');
+    replace(store, 'export const usePlaybackStore = create', `function prepareQueue(previous: SongResult[], next: SongResult[]) {
+    const capacitor = (globalThis as { Capacitor?: { getPlatform?: () => string } }).Capacitor;
+    return import.meta.env.VITE_FOLIA_IOS_AUDIO !== 'web' && capacitor?.getPlatform?.() === 'ios'
+        ? identifyIosQueue(previous, next, getPlaybackSongKey) : next;
+}
+
+export const usePlaybackStore = create`);
+    replace(store, 'playQueue: resolve(next, get().playQueue)', 'playQueue: prepareQueue(get().playQueue, resolve(next, get().playQueue))');
+    replace(store, 'set({ playQueue: queue, isFmMode })', 'set({ playQueue: prepareQueue(get().playQueue, queue), isFmMode })');
+    replace(store, '    setCurrentSong: (next) => set({ currentSong: resolve(next, get().currentSong) }),',
+        `    setCurrentSong: (next) => set(state => {
+        const previous = state.currentSong;
+        const song = resolve(next, previous);
+        const keepRow = state.audioSrc?.startsWith('folia-native-audio:') && previous?.iosQueueItemId
+            && song && !song.iosQueueItemId && getPlaybackSongKey(song) === getPlaybackSongKey(previous);
+        return { currentSong: keepRow ? { ...song, iosQueueItemId: previous.iosQueueItemId } : song };
+    }),`);
+    replace('src/utils/appPlaybackGuards.ts', '        replaced = true;\n        return replacement;',
+        '        replaced = true;\n        return song.iosQueueItemId ? { ...replacement, iosQueueItemId: song.iosQueueItemId } : replacement;', 2);
+    replace('src/utils/playbackNeighbors.ts', `): number => (
+    song ? queueIndexOfKey(queue, getPlaybackSongKey(song)) : -1
+);`, `): number => {
+    if (!song) return -1;
+    const key = getPlaybackSongKey(song);
+    if (song.iosQueueItemId) {
+        const index = queue.findIndex(row => row.iosQueueItemId === song.iosQueueItemId && getPlaybackSongKey(row) === key);
+        if (index >= 0) return index;
+    }
+    return queueIndexOfKey(queue, key);
+};`);
 
     const navigationTypes = 'src/types/appPlayback.ts';
     replace(navigationTypes, 'export type PlaybackNavigationOptions = {', `export type PlaybackNavigationOptions = {
@@ -22,13 +56,13 @@ export function patchNativeAudio(replace) {
 
     const fromQueue = root + 'start/usePlaybackQueueController.ts';
     imports(fromQueue, "import { announceQueueEnd } from '../../../scenes/engine/queueEnd';",
-        'controlIosPlayback, getIosHandoffAutoplay, getIosQueueIndex, hasIosNativePlayback, iosQueueItemAt');
+        'controlIosPlayback, getIosHandoffAutoplay');
     replace(fromQueue, 'const pauseWhatIsSounding = (audio: HTMLAudioElement | null) => {',
         'const pauseWhatIsSounding = (audio: HTMLAudioElement | null) => {\n    if (controlIosPlayback(\'pause\')) return;');
     replace(fromQueue, "'startAtSec' | 'autoplay' | 'quietLoadedToast'> = {",
         `'startAtSec' | 'autoplay' | 'quietLoadedToast' | 'iosAdoptGeneration' | 'iosQueueItemId' | 'iosHandoffSequence'> = {
             iosAdoptGeneration: options.iosAdoptGeneration,
-            iosQueueItemId: options.iosQueueItemId,
+            iosQueueItemId: options.iosQueueItemId ?? song.iosQueueItemId,
             iosHandoffSequence: options.iosHandoffSequence,`);
     replace(fromQueue, '            isAutomixAdvance: undefined,\n            queueRewritten: undefined,',
         `            isAutomixAdvance: undefined,
@@ -46,20 +80,9 @@ export function patchNativeAudio(replace) {
         pendingResumeTimeRef.current = null;`);
     replace(fromQueue, '        startLoadingToPlay();\n        // The song is on screen:',
         '        if (autoplay) startLoadingToPlay();\n        else setPlayerState(PlayerState.PAUSED);\n        // The song is on screen:');
-    replace(fromQueue, '        const currentIndex = queueIndexOf(playQueue, heldSong ?? options?.fromSong ?? currentSong);',
-        `        const fromSong = heldSong ?? options?.fromSong ?? currentSong;
-        const iosIndex = getIosQueueIndex(playQueue, fromSong);
-        const currentIndex = iosIndex >= 0 ? iosIndex : queueIndexOf(playQueue, fromSong);`);
-    replace(fromQueue, '            void playSong(playQueue[nextIndex], playQueue, isFmMode, {',
-        '            void playSong(playQueue[nextIndex], playQueue, isFmMode, {\n                iosQueueItemId: hasIosNativePlayback() ? iosQueueItemAt(playQueue, nextIndex) : undefined,');
-    replace(fromQueue, '        const currentIndex = queueIndexOf(playQueue, heldSong ?? currentSong);',
-        `        const fromSong = heldSong ?? currentSong;
-        const iosIndex = getIosQueueIndex(playQueue, fromSong);
-        const currentIndex = iosIndex >= 0 ? iosIndex : queueIndexOf(playQueue, fromSong);`);
-    replace(fromQueue, '            void playSong(playQueue[prevIndex], playQueue, isFmMode, {',
-        '            void playSong(playQueue[prevIndex], playQueue, isFmMode, {\n                iosQueueItemId: hasIosNativePlayback() ? iosQueueItemAt(playQueue, prevIndex) : undefined,');
-
     const local = root + 'start/useLibraryPlaybackController.ts';
+    imports(local, "import { beginHifiTrack, hifiRouteFor } from '../../../../services/hifi/hifiPlayback';",
+        'queueIndexOf', '../../../../utils/playbackNeighbors');
     imports(local, "import { beginHifiTrack, hifiRouteFor } from '../../../../services/hifi/hifiPlayback';",
         'canAdoptIosPlayback, getIosHandoffAutoplay, iosNativeAudioRef, startIosNativeTrack');
     replace(local, '        const audio = onHifi ? await loadLocalSongHifiSource(localSong) : await loadLocalSongAudio(localSong);',
@@ -80,10 +103,29 @@ export function patchNativeAudio(replace) {
         "const recoveredRepresentation = 'blobUrl' in audio ? audio.recoveredCopy?.(initialSongKey) ?? null : null;");
     replace(local, 'start.startAtSec > 0 && !onHifi ? start.startAtSec : null;\n        lastAudioRecoverySourceRef.current = null;\n        setLyrics(initialMeta.lyrics);',
         'start.startAtSec > 0 && !onHifi && !nativeRef ? start.startAtSec : null;\n        lastAudioRecoverySourceRef.current = null;\n        setLyrics(initialMeta.lyrics);');
+    replace(local, '        showSong(initialMeta.unifiedSong);', `        let playingSong = initialMeta.unifiedSong;
+        if (nativeRef) {
+            const { playQueue } = usePlaybackStore.getState();
+            const requestedSong = { ...playingSong, iosQueueItemId: options.iosQueueItemId };
+            const row = playQueue[queueIndexOf(playQueue, requestedSong)];
+            playingSong = { ...playingSong, iosQueueItemId: row?.iosQueueItemId ?? options.iosQueueItemId };
+        }
+        showSong(playingSong);`);
+    const landLocalQueue = `        const landed = landingQueue(queueRewritten(), options.unifiedQueue
+            ? replacePlaybackSongInQueue(options.unifiedQueue, initialMeta.unifiedSong)
+            : queue.length > 0
+                ? buildLocalQueue(queue, initialMeta.unifiedSong, initialMeta.catalog)
+                : [initialMeta.unifiedSong], initialMeta.unifiedSong, providerDropsAtStart);
+        const finalQueue = landed.queue;
+        if (landed.write) setPlayQueue(landed.write);`;
+    replace(local, '        let playingSong = initialMeta.unifiedSong;',
+        `${landLocalQueue}\n        let playingSong = initialMeta.unifiedSong;`);
+    replace(local, `${landLocalQueue}\n        void persistLastPlaybackCache(initialMeta.unifiedSong, finalQueue);`,
+        '        void persistLastPlaybackCache(playingSong, finalQueue);');
     replace(local, "        if ('file' in audio) {", `        if (nativeRef) {
-            startIosNativeTrack(initialMeta.unifiedSong, nativeRef, start.startAtSec, autoplay, {
+            startIosNativeTrack(playingSong, nativeRef, start.startAtSec, autoplay, {
                 adoptGeneration: options.iosAdoptGeneration,
-                queueItemId: options.iosQueueItemId,
+                queueItemId: playingSong.iosQueueItemId,
             });
         } else if ('file' in audio) {`);
     replace(local, '        if (finalQueue.length > 0) {\n            void prefetchNearbySongs(initialMeta.unifiedSong',
@@ -110,23 +152,44 @@ export function patchNativeAudio(replace) {
     replace(restore, '        const audio = onHifi ? await loadLocalSongHifiSource(songToRestore) : await loadLocalSongAudio(songToRestore);',
         `        const nativeRef = iosNativeAudioRef(songToRestore);
         const audio = nativeRef ? { localSong: songToRestore } : onHifi ? await loadLocalSongHifiSource(songToRestore) : await loadLocalSongAudio(songToRestore);`);
+    replace(restore, '        }), catalog);\n        replaceShownSong(song, restoredSong);',
+        `        }), catalog);
+        if (nativeRef && getPlaybackSongKey(song) === getPlaybackSongKey(restoredSong)) {
+            restoredSong.iosQueueItemId = iosQueueItemId ?? song.iosQueueItemId;
+        }
+        replaceShownSong(song, restoredSong);`);
     replace(restore, "        if ('file' in audio) {", `        if (nativeRef) {
             const snapshot = getIosPlaybackSnapshot();
             const adopt = snapshot && canAdoptIosPlayback(restoredSong, nativeRef, snapshot.generation);
             startIosNativeTrack(restoredSong, nativeRef, takeResumeTime(pendingResumeTimeRef), iosAutoplay ?? false, {
                 adoptGeneration: adopt ? snapshot.generation : snapshot?.automatic ? iosResumeGeneration : undefined,
-                queueItemId: iosQueueItemId,
+                queueItemId: restoredSong.iosQueueItemId,
             });
         } else if ('file' in audio) {`);
     replace(restore, '            setAudioSrc(audio.blobUrl);', '            setAudioSrc(blobUrl);');
     const session = root + 'restore/useSessionRestoreController.ts';
+    replace(session, '                        return buildLocalQueue([localSong], undefined, catalog)[0] || null;',
+        `                        const rebuilt = buildLocalQueue([localSong], undefined, catalog)[0];
+                        return rebuilt && cached.iosQueueItemId ? { ...rebuilt, iosQueueItemId: cached.iosQueueItemId } : rebuilt ?? null;`);
+    const cache = root + 'persistPlaybackCache.ts';
+    imports(cache, "import type { SongResult, UnifiedSong } from '../../../types';",
+        'usePlaybackStore', '../../../stores/usePlaybackStore');
+    imports(cache, "import type { SongResult, UnifiedSong } from '../../../types';",
+        'getPlaybackSongKey', '../../../utils/appPlaybackGuards');
+    replace(cache, '    const sanitizedQueue = queue', `    // Some callers persist the input array immediately after the store assigned its row IDs.
+    const liveQueue = usePlaybackStore.getState().playQueue;
+    const sameRows = liveQueue.length === queue.length && queue.some(row => !row.iosQueueItemId)
+        && liveQueue.some(row => row.iosQueueItemId)
+        && queue.every((row, index) => getPlaybackSongKey(row) === getPlaybackSongKey(liveQueue[index]));
+    const savedQueue = sameRows ? queue.map((row, index) => ({ ...row, iosQueueItemId: row.iosQueueItemId ?? liveQueue[index].iosQueueItemId })) : queue;
+    const sanitizedQueue = savedQueue`);
     imports(session, "import { restorePlaybackSourceForSong, type RestorePlaybackSourceOutcome } from './restorePlaybackSource';",
         'refreshIosPlaybackSnapshot');
     replace(session, '                if (!lastSong) {\n                    return;\n                }', `                const native = await refreshIosPlaybackSnapshot();
                 if (native?.trackId) {
                     const records = (await getLocalSongs()).filter(song => song.nativeAudioRef === native.ref);
                     const [running] = buildLocalQueue(records).filter(song => getPlaybackSongKey(song) === native.trackId);
-                    if (running) lastSong = running;
+                    if (running) lastSong = { ...running, iosQueueItemId: native.queueItemId };
                 }
                 if (!lastSong) return;`);
     replace(session, '                    outcome = await restorePlaybackSourceForSong(lastSong, sourceRestoreOptions);',
@@ -134,6 +197,7 @@ export function patchNativeAudio(replace) {
                         ...sourceRestoreOptions,
                         iosAutoplay: autoPlayOnLaunch,
                         iosResumeGeneration: native?.trackId ? native.generation : undefined,
+                        iosQueueItemId: lastSong.iosQueueItemId,
                     });`);
     const stage = root + 'useStagePlaybackController.ts';
     imports(stage, "import { useCallback, useEffect, useRef, useState } from 'react';",
@@ -270,11 +334,24 @@ export function patchNativeAudio(replace) {
                     : 'This track uses iOS playback. Spectrum, equalizer, effects and mixing apply to Web playback only.'}
             </p>}`);
 
-    patchProgressBar(replace);
+    patchProgressBar(replace, imports);
 }
 
-function patchProgressBar(replace) {
+function patchProgressBar(replace, imports) {
     const file = 'src/components/ProgressBar.tsx';
+    imports(file, "import { useChorusMarkerFraction } from './progressChorusMarker';",
+        'getIosProgressPosition, subscribeIosPlayback, traceIosProgressPosition', '../services/iosNativePlayback');
+    replace(file, '        const safeValue = Number.isFinite(value)', `        const nativePosition = !disabled && !bypassDrag ? getIosProgressPosition() : null;
+        value = nativePosition ?? value;
+        const safeValue = Number.isFinite(value)`);
+    replace(file, '    }, [duration, edgeStyle]);', `        if (nativePosition !== null) traceIosProgressPosition(clampedValue);
+    }, [duration, edgeStyle, disabled]);`);
+    replace(file, '        updateUI(currentTime.get(), true);\n    }, [currentTime, updateUI]);', `        updateUI(currentTime.get(), true);
+        return subscribeIosPlayback(() => {
+            if (getIosProgressPosition() !== null) updateUI(currentTime.get());
+        });
+    }, [currentTime, updateUI]);`, 1);
+    replace(file, '        updateUI(value, true);\n        onSeek(value);', '        updateUI(value, true, true, true);\n        onSeek(value);');
     replace(file, '    const isDraggingRef = useRef(false);', `    const isDraggingRef = useRef(false);
     const gesture = useRef(createRangeSeekGesture()).current;
     const iosPointer = isIosNativeRuntime();

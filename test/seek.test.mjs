@@ -3,13 +3,63 @@ import assert from 'node:assert/strict';
 import { createRangeSeekGesture, rangePosition } from '../overlay/rangeSeek.ts';
 import { installSeekTrace, markSeekRelease, markSeekCommit } from '../overlay/seekTrace.ts';
 import { createNativePlaybackClock } from '../overlay/nativePlaybackClock.ts';
-import { iosQueueItemIds } from '../overlay/iosQueueItems.ts';
+import { identifyIosQueue } from '../overlay/iosQueueItems.ts';
 
-test('repeated tracks keep separate queue positions when metadata is rebuilt or other tracks move', () => {
-    const [first, middle, last] = iosQueueItemIds(['A', 'B', 'A']);
-    assert.equal(new Set([first, middle, last]).size, 3);
-    assert.deepEqual(iosQueueItemIds(['A', 'B', 'A']), [first, middle, last]);
-    assert.deepEqual(iosQueueItemIds(['B', 'A', 'A']), [middle, first, last]);
+test('native seek shows the latest target until the matching request settles', () => {
+    const clock = createNativePlaybackClock();
+    const song = { trackId: 'A', generation: 1, duration: 120 };
+    const seek = (id, serial, target, phase = 'pending') => ({ id, serial, target, phase });
+    const snapshot = (sequence, position, state, transition) => ({
+        ...song, sequence, position, state, rate: state === 'playing' ? 1 : 0, seek: transition,
+    });
+    clock.accept(snapshot(1, 10, 'playing'), 0);
+    clock.beginSeek('first', 60, 'A', 1);
+    assert.equal(clock.displayPosition('A', 1, 0), 60);
+    clock.accept(snapshot(2, 10, 'playing'), 10);
+    assert.equal(clock.displayPosition('A', 1, 10), 60);
+    clock.accept(snapshot(3, 10, 'waiting', seek('first', 1, 60)), 20);
+    assert.equal(clock.position('A', 1, 1000), 10);
+    assert.equal(clock.displayPosition('A', 1, 1000), 60);
+    clock.beginSeek('latest', 25, 'A', 1);
+    assert.equal(clock.clearSeek('first'), false);
+    clock.accept(snapshot(4, 60.01, 'playing', seek('first', 1, 60, 'completed')), 40);
+    assert.equal(clock.displayPosition('A', 1, 40), 25);
+    clock.accept(snapshot(5, 60.01, 'waiting', seek('latest', 2, 25)), 50);
+    assert.equal(clock.accept(snapshot(4, 60.01, 'playing'), 60), false);
+    clock.accept(snapshot(6, 24.99, 'playing', seek('latest', 2, 25, 'completed')), 70);
+    assert.equal(clock.displayPosition('A', 1, 1070), 25.99);
+});
+
+test('remote seeks stay fixed while paused and a failed seek or a new track clears the preview', () => {
+    const clock = createNativePlaybackClock();
+    const base = { trackId: 'A', generation: 1, duration: 120, rate: 0 };
+    const seek = { id: 'remote-1', serial: 1, target: 60, phase: 'pending' };
+    clock.accept({ ...base, sequence: 1, position: 10, state: 'paused', seek }, 0);
+    assert.equal(clock.displayPosition('A', 1, 1000), 60);
+    assert.equal(clock.position('A', 1, 1000), 10);
+    clock.accept({ ...base, sequence: 2, position: 59.98, state: 'paused', seek: { ...seek, phase: 'completed' } }, 25);
+    assert.equal(clock.displayPosition('A', 1, 1000), 59.98);
+    clock.accept({ ...base, sequence: 3, position: 59.98, state: 'failed', seek: { ...seek, phase: 'failed' } }, 26);
+    assert.equal(clock.displayPosition('A', 1, 1000), 59.98);
+    clock.beginSeek('web', 44, 'A', 1);
+    clock.accept({ ...base, trackId: 'B', generation: 2, sequence: 4, position: 0, state: 'paused' }, 30);
+    assert.equal(clock.displayPosition('A', 1, 1000), null);
+    assert.equal(clock.displayPosition('B', 2, 1000), 0);
+});
+
+test('surviving duplicate queue entries retain identity through deletion, insertion, move and metadata refresh', () => {
+    const byKey = row => row.key;
+    const a = { key: 'A' };
+    const initial = identifyIosQueue([], [a, { key: 'B' }, a, { key: 'C' }, a], byKey);
+    const playing = initial[2].iosQueueItemId;
+    const edited = identifyIosQueue(initial, initial.slice(1), byKey);
+    assert.equal(edited[1].iosQueueItemId, playing);
+    assert.equal(edited[2].key, 'C');
+    const moved = identifyIosQueue(edited, [a, edited[3], edited[0], edited[1], edited[2]], byKey);
+    assert.equal(moved[3].iosQueueItemId, playing);
+    assert.equal(new Set(moved.map(row => row.iosQueueItemId)).size, moved.length);
+    const rebuilt = identifyIosQueue(moved, moved.map(({ key }) => ({ key })), byKey);
+    assert.deepEqual(rebuilt, moved);
 });
 
 test('one drag commits the release coordinate even when WebKit emits two different values', () => {

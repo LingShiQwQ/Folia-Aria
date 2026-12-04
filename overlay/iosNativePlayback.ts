@@ -8,8 +8,7 @@ import { announceQueueEnd } from '../components/scenes/engine/queueEnd';
 import { isQueueSongPlayable } from '../components/app/playback/playableSong';
 import { nextPlayableQueueIndex, prevQueueIndex, queueLoopMode } from '../utils/playbackNeighbors';
 import { createNativePlaybackClock, type IosPlaybackSnapshot } from './nativePlaybackClock';
-import { markNativeSeekCommit } from './seekTrace';
-import { iosQueueItemIds } from './iosQueueItems';
+import { markNativeSeekCommit, traceNativeSeekDisplay, traceNativeSeekSnapshot } from './seekTrace';
 import type { PlaybackNavigationOptions } from '../types/appPlayback';
 
 const sourcePrefix = 'folia-native-audio:';
@@ -87,6 +86,10 @@ function publish() {
     if (selected.trackId === snapshot.trackId && selected.generation !== undefined && snapshot.generation >= selected.generation) {
         selected.generation = snapshot.generation;
         selected.queueItemId = snapshot.queueItemId;
+        if (snapshot.queueItemId && state.currentSong && getPlaybackSongKey(state.currentSong) === snapshot.trackId
+            && state.currentSong.iosQueueItemId !== snapshot.queueItemId) {
+            state.setCurrentSong({ ...state.currentSong, iosQueueItemId: snapshot.queueItemId });
+        }
         if (snapshot.position !== undefined) selected.lastPosition = snapshot.position;
         if (!selected.pendingIntent) selected.wantsPlayback = snapshot.wantsPlayback === true;
         if (snapshot.duration && snapshot.duration !== state.duration) state.setDuration(snapshot.duration);
@@ -106,11 +109,14 @@ function publish() {
             lastQueueEnd = -1;
         }
     }
-    if (selected.generation !== undefined) subscribers.forEach(handler => handler());
+    subscribers.forEach(handler => handler());
 }
 
 export function acceptIosPlaybackSnapshot(snapshot: IosPlaybackSnapshot): void {
-    if (clock.accept(snapshot, performance.now())) publish();
+    if (clock.accept(snapshot, performance.now())) {
+        traceNativeSeekSnapshot(snapshot);
+        publish();
+    }
 }
 
 export async function refreshIosPlaybackSnapshot(): Promise<IosPlaybackSnapshot | null> {
@@ -143,21 +149,23 @@ export function getIosConfirmedPlaybackPosition(): number | null {
     return selected?.lastPosition ?? null;
 }
 
+export function getIosProgressPosition(): number | null {
+    if (resyncing || !selected || !hasIosNativePlayback()) return null;
+    return clock.displayPosition(selected.trackId, selected.generation, performance.now()) ?? selected.lastPosition;
+}
+
+export function traceIosProgressPosition(seconds: number): void {
+    const snapshot = clock.snapshot;
+    if (!selected || !snapshot || snapshot.generation !== selected.generation || snapshot.trackId !== selected.trackId) return;
+    traceNativeSeekDisplay(snapshot, seconds);
+}
+
 export function iosPlaybackWantsPlay(): boolean {
     return selected?.wantsPlayback === true;
 }
 
 export function getIosQueueItemId(): string | undefined {
     return selected?.queueItemId;
-}
-
-export function iosQueueItemAt(queue: SongResult[], index: number): string | undefined {
-    return iosQueueItemIds(queue.map(getPlaybackSongKey))[index];
-}
-
-export function getIosQueueIndex(queue: SongResult[], song: SongResult | null | undefined): number {
-    if (!selected?.queueItemId || !song || getPlaybackSongKey(song) !== selected.trackId) return -1;
-    return iosQueueItemIds(queue.map(getPlaybackSongKey)).indexOf(selected.queueItemId);
 }
 
 export function getIosHandoffAutoplay(sequence: number | undefined, fallback: boolean): boolean {
@@ -181,6 +189,7 @@ export function startIosNativeTrack(
         usePlaybackStore.subscribe((next, old) => {
             if (!isIosNativeSource(old.audioSrc) || isIosNativeSource(next.audioSrc)) return;
             selected = null;
+            clock.clearSeek();
             void audio.stop({ keepSession: true }).catch(reportCommandError);
         });
     }
@@ -193,6 +202,7 @@ export function startIosNativeTrack(
         lastPosition: adoptPlayback ? clock.snapshot?.position ?? position : position,
         wantsPlayback: adoptPlayback ? clock.snapshot?.wantsPlayback === true : autoplay,
     };
+    clock.clearSeek();
     selected = selection;
     const state = usePlaybackStore.getState();
     state.setDuration(track.duration || 0);
@@ -265,10 +275,21 @@ export function controlIosPlayback(action: 'play' | 'pause'): boolean {
 export function seekIosPlayback(seconds: number): boolean {
     if (!hasIosNativePlayback()) return false;
     if (!Number.isFinite(seconds)) return true;
+    const selection = selected;
+    const audio = plugin();
+    if (!selection || !audio) return true;
     const requestId = `web-${requestScope}-${++requestSequence}`;
-    markNativeSeekCommit(requestId, selected?.trackId, selected?.generation, seconds);
-    void plugin()?.seek({ seconds, requestId, generation: selected?.generation })
-        .then(acceptIosPlaybackSnapshot).catch(reportCommandError);
+    const duration = usePlaybackStore.getState().duration;
+    const target = Math.max(0, duration > 0 ? Math.min(duration, seconds) : seconds);
+    markNativeSeekCommit(requestId, selection.trackId, selection.generation, target);
+    clock.beginSeek(requestId, target, selection.trackId, selection.generation);
+    subscribers.forEach(handler => handler());
+    void audio.seek({ seconds: target, requestId, generation: selection.generation })
+        .then(acceptIosPlaybackSnapshot)
+        .catch(reportCommandError)
+        .finally(() => {
+            if (selected === selection && clock.clearSeek(requestId)) publish();
+        });
     return true;
 }
 
@@ -282,7 +303,7 @@ export function syncIosQueue(queue: SongResult[], current: SongResult | null, lo
     if (!hasIosNativePlayback() || !current) return;
     const mode = queueLoopMode(loop, isFmMode);
     const ids = queue.map(getPlaybackSongKey);
-    const queueItems = iosQueueItemIds(ids);
+    const queueItems = queue.map(song => song.iosQueueItemId!);
     const currentId = getPlaybackSongKey(current);
     const playableIds = new Set(queueItems.filter((_, index) => isQueueSongPlayable(queue[index])));
     const makeRow = (song: SongResult, index: number, queueItemId: string) => ({
@@ -292,7 +313,7 @@ export function syncIosQueue(queue: SongResult[], current: SongResult | null, lo
         previous: queueItems[prevQueueIndex(queueItems.length, index, mode)],
     });
     const tracks = queue.map((song, index) => makeRow(ids[index] === currentId ? current : song, index, queueItems[index]));
-    if (!ids.includes(currentId)) tracks.push(makeRow(current, -1, iosQueueItemIds([currentId])[0]));
+    if (!ids.includes(currentId)) tracks.push(makeRow(current, -1, selected?.queueItemId ?? JSON.stringify(['detached', currentId])));
     void plugin()?.setQueue({ tracks, repeatOne: mode === 'one' }).catch(reportCommandError);
 }
 
@@ -317,7 +338,7 @@ export function useIosNativeQueue(
             const key = handoff ? `handoff:${snapshot.handoffSequence}` : `item:${snapshot.generation}`;
             if (lastTransition.current === key) return;
             const queueItemId = handoff ? snapshot.handoffQueueItemId : snapshot.queueItemId;
-            const targetIndex = queueItemId === undefined ? -1 : iosQueueItemIds(playQueue.map(getPlaybackSongKey)).indexOf(queueItemId);
+            const targetIndex = queueItemId === undefined ? -1 : playQueue.findIndex(row => row.iosQueueItemId === queueItemId);
             const song = playQueue[targetIndex] ?? playQueue.find(row => getPlaybackSongKey(row) === target);
             if (!song) return;
             lastTransition.current = key;

@@ -14,6 +14,7 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "pickFolder", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "trace", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readFile", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "searchMatchMetadata", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "writeMatch", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "listLibrary", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "importFixture", returnType: CAPPluginReturnPromise),
@@ -21,6 +22,7 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
     ]
 
     private static let scanQueue = DispatchQueue(label: "FoliaLocal.directoryScan", qos: .userInitiated)
+    private static let matchSession = URLSession(configuration: .ephemeral)
     static let libraryDirName = "FoliaLibrary"
 
     /// UIDocumentPickerViewController 的代理只在该次选取期间存活，由插件持有。
@@ -171,11 +173,43 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    /// Deezer 的公开搜索接口未对 WKWebView 来源开放 CORS。
+    @objc func searchMatchMetadata(_ call: CAPPluginCall) {
+        guard let query = call.getString("query")?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !query.isEmpty, query.count <= 250,
+              var endpoint = URLComponents(string: "https://api.deezer.com/search/track") else {
+            call.reject("无效的搜索词")
+            return
+        }
+        let limit = min(25, max(1, call.getInt("limit") ?? 10))
+        endpoint.queryItems = [URLQueryItem(name: "q", value: query), URLQueryItem(name: "limit", value: String(limit))]
+        guard let url = endpoint.url else { call.reject("无法构建搜索请求"); return }
+        let started = ProcessInfo.processInfo.systemUptime
+        Self.matchSession.dataTask(with: URLRequest(url: url, timeoutInterval: 8)) { data, response, error in
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let elapsed = (ProcessInfo.processInfo.systemUptime - started) * 1000
+            NSLog("[folia-match] deezer search URLSession status=%ld elapsedMs=%.1f", status, elapsed)
+            if let error = error as? URLError {
+                let code = error.code == .timedOut ? "timeout" : error.code == .notConnectedToInternet ? "offline" : "transport"
+                call.reject(error.localizedDescription, code)
+                return
+            }
+            guard status == 200, let data, data.count <= 512 * 1024,
+                  let decoded = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let tracks = decoded["data"] as? [[String: Any]] else {
+                call.reject("Deezer 搜索请求失败", String(status))
+                return
+            }
+            NSLog("[folia-match] deezer search results=%ld", tracks.count)
+            call.resolve(["tracks": tracks])
+        }.resume()
+    }
+
     /// 匹配输出始终写到应用公开的 Documents/Matches；外部音乐来源只需要读权限。
     @objc func writeMatch(_ call: CAPPluginCall) {
         guard let id = call.getString("id"), !id.isEmpty, id.count <= 80,
               id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }),
-              let filename = call.getString("fileName") else {
+              let filename = call.getString("fileName"), let part = call.getString("part") else {
             call.reject("匹配文件缺少有效的曲目标识")
             return
         }
@@ -196,28 +230,28 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
                     let output = folder.appendingPathComponent(filename)
                     if fm.fileExists(atPath: output.path) { try fm.removeItem(at: output) }
                 }
-                if let metadata = call.getString("metadata") {
-                    let file = folder.appendingPathComponent("metadata.json")
-                    func coverURL(_ data: Data?) -> String? {
-                        guard let data = data, let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-                        else { return nil }
-                        return (json["onlineMetadata"] as? [String: Any])?["coverUrl"] as? String
-                    }
-                    let data = Data(metadata.utf8)
-                    if coverURL(try? Data(contentsOf: file)) != coverURL(data) {
-                        for ext in formats { try removeOutput("cover." + ext) }
-                    }
-                    try data.write(to: file, options: .atomic)
+                switch part {
+                case "metadata":
+                    guard let metadata = call.getString("metadata") else { throw CocoaError(.fileWriteUnknown) }
+                    try Data(metadata.utf8).write(to: folder.appendingPathComponent("metadata.json"), options: .atomic)
+                case "lyrics":
                     if let lyrics = call.getString("lyrics") {
                         try Data(lyrics.utf8).write(to: folder.appendingPathComponent("lyrics.lrc"), options: .atomic)
                     } else {
                         try removeOutput("lyrics.lrc")
                     }
-                }
-                if let base64 = call.getString("cover"), let ext = call.getString("ext"),
-                   formats.contains(ext), let image = Data(base64Encoded: base64) {
-                    try image.write(to: folder.appendingPathComponent("cover." + ext), options: .atomic)
-                    for old in formats where old != ext { try removeOutput("cover." + old) }
+                case "cover":
+                    if call.getBool("removeCover") == true {
+                        for ext in formats { try removeOutput("cover." + ext) }
+                    } else {
+                        guard let base64 = call.getString("cover"), let ext = call.getString("ext"),
+                              formats.contains(ext), let image = Data(base64Encoded: base64), !image.isEmpty,
+                              image.count <= 16 * 1024 * 1024 else { throw CocoaError(.fileWriteUnknown) }
+                        try image.write(to: folder.appendingPathComponent("cover." + ext), options: .atomic)
+                        for old in formats where old != ext { try removeOutput("cover." + old) }
+                    }
+                default:
+                    throw CocoaError(.fileWriteUnknown)
                 }
                 call.resolve()
             } catch {

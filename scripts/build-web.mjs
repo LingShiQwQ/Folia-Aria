@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { patchNativeAudio } from './patch-native-audio.mjs';
+import { patchOnlineMatch } from './patch-online-match.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REF = process.env.FOLIA_WEB_REF || 'D:\\Data\\Projects\\folia-web-reference';
@@ -182,7 +183,7 @@ const SERVICE_EDITS = [
         position: 'after',
         addition: [
             '// folia-ios-native:begin iOS 本地导入依赖',
-            "import { isIosNativeRuntime, pickNativeAudio, pickNativeFolder, hasNativeFolderPicker, importNativeFixture, buildNativeSong, nativeLyricText, nativeAudioUrlForRef, nativeFileForRef, removeNativeTrack, noteNativeStep, traceIosLifecycle } from './iosLocalMusic';",
+            "import { isIosNativeRuntime, pickNativeAudio, pickNativeFolder, hasNativeFolderPicker, importNativeFixture, buildNativeSong, nativeLyricText, nativeAudioUrlForRef, nativeFileForRef, removeNativeTrack, noteNativeStep, traceIosLifecycle, type IosFolderImportOutcome } from './iosLocalMusic';",
             "import { putLocalSongs, readLocalSong, readLocalSongs } from './repositories/localSongRepository';",
             "import { appDatabase } from './appDatabase';",
             '// folia-ios-native:end',
@@ -224,14 +225,16 @@ const SERVICE_EDITS = [
             ' * 把原生侧选中的曲目写成 LocalSong 并存库。',
             ' * 容器里有 pickFolder 时走整目录扫描（递归 + 同目录配对歌词 + 稳定 id），否则退回多选文件选择器。',
             ' */',
-            'export async function importIosNativeLibrary(source: \'picker\' | \'fixture\' = \'picker\', report?: (message: string, failed: boolean) => void, sourceID?: string): Promise<LocalSong[]> {',
+            'export async function importIosNativeLibrary(source: \'picker\' | \'fixture\' = \'picker\', report?: (message: string, failed: boolean) => void, sourceID?: string, onOutcome?: (result: IosFolderImportOutcome) => void): Promise<LocalSong[]> {',
             '    const folderMode = source !== \'fixture\' && hasNativeFolderPicker();',
             '    const result = source === \'fixture\' ? await importNativeFixture() : folderMode ? await pickNativeFolder(sourceID) : await pickNativeAudio();',
             '    if (result.cancelled) {',
+            '        onOutcome?.({ kind: "cancelled" });',
             '        noteNativeStep(`${source}:用户在文件选择器里取消了`);',
             '        return [];',
             '    }',
             '    if (result.tracks.length === 0) {',
+            '        onOutcome?.({ kind: "failed" });',
             '        report?.(result.failures[0] ? `${result.failures[0].file}：${result.failures[0].error}` : folderMode ? "这个目录里没有能读的音频文件。" : "请选择音频文件，歌词可以和音频一起导入。", true);',
             '        noteNativeStep(`${source}:没拿到可导入的音频`);',
             '        return [];',
@@ -273,8 +276,10 @@ const SERVICE_EDITS = [
             '    const changed = [...added, ...updated];',
             '    if (changed.length > 0) {',
             '        await appDatabase.transaction("rw", appDatabase.local_music, () => putLocalSongs(changed));',
-            '        notifyLocalMusicUpdated();',
             '    }',
+            '    const snapshot = onOutcome ? readLocalSongs() : undefined;',
+            '    if (snapshot) onOutcome?.({ kind: "imported", snapshot });',
+            '    if (changed.length > 0) notifyLocalMusicUpdated(snapshot);',
             '    traceIosLifecycle(`folder:index-finish added=${added.length} updated=${updated.length} failures=${result.failures.length}`);',
             '    noteNativeStep(`${source}:入库 新增 ${added.length} 首 / 更新 ${updated.length} 首`);',
             '    const parts: string[] = [];',
@@ -306,7 +311,7 @@ const SERVICE_EDITS = [
         addition: [
             '    // folia-ios-native:begin iOS 没有 File System Access API，直接走系统文件选择器',
             '    if (isIosNativeRuntime()) {',
-            '        return runLocalFolderMutation(() => expectedRootName ? rescanIosFolder(expectedRootName) : importIosNativeLibrary(\'picker\', report));',
+            '        return runLocalFolderMutation(() => expectedRootName ? rescanIosFolder(expectedRootName) : importIosNativeLibrary(\'picker\', report, undefined, onIosOutcome));',
             '    }',
             '    // folia-ios-native:end',
         ],
@@ -435,6 +440,10 @@ fs.writeFileSync(path.join(REF, progressBar),
     "import { markSeekRelease } from '../services/seekTrace';\n" +
     "import { isIosNativeRuntime } from '../services/iosLocalMusic';\n" + progressSource);
 patchNativeAudio(replaceMobileAnchor);
+for (const name of ['iosMatchDialog.ts', 'iosMatchDialog.css', 'IosMatchExportNotice.tsx']) {
+    fs.copyFileSync(path.join(REPO, 'overlay', name), path.join(REF, 'src', 'components', 'modal', name));
+}
+patchOnlineMatch(replaceMobileAnchor);
 
 if (sonnetLayout) fs.copyFileSync(path.join(REPO, 'overlay', 'iosSonnet.css'), path.join(REF, 'src', 'iosSonnet.css'));
 else fs.rmSync(path.join(REF, 'src', 'iosSonnet.css'), { force: true });
@@ -456,12 +465,27 @@ replaceMobileAnchor('src/services/localLibraryAvailability.ts', '  if (window.el
     '  if ((window as Window & { Capacitor?: { Plugins?: { FoliaLocal?: { pickAudio?: unknown } } } }).Capacitor?.Plugins?.FoliaLocal?.pickAudio) return { supported: true, reason: null };\n  if (window.electron)');
 replaceMobileAnchor('src/services/localMusicService.ts',
     'export async function importFolder(expectedRootName?: string): Promise<LocalSong[]> {',
-    'export async function importFolder(expectedRootName?: string, report?: (message: string, failed: boolean) => void): Promise<LocalSong[]> {');
+    'export async function importFolder(expectedRootName?: string, report?: (message: string, failed: boolean) => void, onIosOutcome?: (result: IosFolderImportOutcome) => void): Promise<LocalSong[]> {');
+replaceMobileAnchor('src/services/localMusicService.ts',
+    'function notifyLocalMusicUpdated() {\n    window.dispatchEvent(new CustomEvent(LOCAL_MUSIC_UPDATED_EVENT));',
+    'function notifyLocalMusicUpdated(snapshot?: Promise<LocalSong[]>) {\n    window.dispatchEvent(new CustomEvent(LOCAL_MUSIC_UPDATED_EVENT, { detail: snapshot }));');
+
+const uiEffects = 'src/components/app/playback/bridges/usePlaybackUiEffects.ts';
+replaceMobileAnchor(uiEffects, "import type { StatusMessage } from '../../../../types';",
+    "import type { LocalSong, StatusMessage } from '../../../../types';");
+replaceMobileAnchor(uiEffects, '    loadLocalSongs: () => void | Promise<void>;',
+    '    loadLocalSongs: (snapshot?: Promise<LocalSong[]>) => void | Promise<void>;');
+replaceMobileAnchor(uiEffects, '        const handleLocalMusicUpdated = () => {\n            void loadLocalSongs();',
+    `        const handleLocalMusicUpdated = (event: Event) => {
+            const snapshot = event instanceof CustomEvent && event.detail instanceof Promise ? event.detail as Promise<LocalSong[]> : undefined;
+            void loadLocalSongs(snapshot);`);
+replaceMobileAnchor('src/components/app/playback/start/useLibraryPlaybackController.ts',
+    '    const loadLocalSongs = useCallback(async () => {\n        try {\n            const songs = await getLocalSongs();',
+    '    const loadLocalSongs = useCallback(async (snapshot?: Promise<LocalSong[]>) => {\n        try {\n            const songs = await (snapshot ?? getLocalSongs());');
 
 const homePort = 'src/library/app/createLibraryHomePort.ts';
 replaceMobileAnchor(homePort, "import i18n from '../../i18n/config';", `import i18n from '../../i18n/config';
-import { isIosNativeRuntime, traceIosLifecycle } from '../../services/iosLocalMusic';
-import { readLocalSongs } from '../../services/repositories/localSongRepository';
+import { isIosNativeRuntime, traceIosLifecycle, type IosFolderImportOutcome } from '../../services/iosLocalMusic';
 import { sortLocalFolderSongs } from '../../utils/localSongSorting';
 import { currentTime } from '../../stores/motionSignals';
 import { usePlaybackStore } from '../../stores/usePlaybackStore';
@@ -476,22 +500,12 @@ replaceMobileAnchor(homePort, '        importFolder: async () => (await importFo
                 return \`song=\${currentSong?.id ?? '-'} state=\${playerState} position=\${currentTime.get().toFixed(2)}\`;
             };
             traceIosLifecycle(\`folder:open-from-library \${playbackPosition()}\`);
+            const outcome: { result?: IosFolderImportOutcome } = {};
+            let importedCount: number;
             try {
-                const imported = await importFolder(undefined, (text, failed) => {
+                importedCount = (await importFolder(undefined, (text, failed) => {
                     getSurface().onStatusMessage?.({ type: failed ? 'error' : 'success', text, durationMs: failed ? 8000 : 3000 });
-                });
-                if (imported.length > 0) {
-                    const songs = sortLocalFolderSongs(await readLocalSongs());
-                    openCollection?.(createLocalGridViewCollection({
-                        id: LOCAL_ALL_SONGS_ID,
-                        type: 'folder',
-                        name: i18n.t('localMusic.allSongs'),
-                        songs,
-                        isVirtual: true,
-                    }));
-                }
-                traceIosLifecycle(\`folder:return-to-library imported=\${imported.length} \${playbackPosition()}\`);
-                return imported.length;
+                }, result => { outcome.result = result; })).length;
             } catch (error) {
                 traceIosLifecycle('folder:import-failed');
                 getSurface().onStatusMessage?.({
@@ -499,7 +513,25 @@ replaceMobileAnchor(homePort, '        importFolder: async () => (await importFo
                     text: error instanceof Error ? error.message : String(error),
                     durationMs: 8000,
                 });
-                return 0;
+                return 'failed';
+            }
+            if (outcome.result?.kind !== 'imported') return outcome.result?.kind ?? 'failed';
+            try {
+                const songs = sortLocalFolderSongs(await outcome.result.snapshot);
+                openCollection?.(createLocalGridViewCollection({
+                    id: LOCAL_ALL_SONGS_ID,
+                    type: 'folder',
+                    name: i18n.t('localMusic.allSongs'),
+                    songs,
+                    isVirtual: true,
+                }));
+                traceIosLifecycle(\`folder:return-to-library imported=\${importedCount} \${playbackPosition()}\`);
+                return importedCount;
+            } catch (error) {
+                traceIosLifecycle(\`folder:navigation-failed imported=\${importedCount}\`);
+                console.warn('[folia-local] Imported folder, but failed to open the library', error);
+                getSurface().onStatusMessage?.({ type: 'error', text: i18n.t('localMusic.importNavigationFailed'), durationMs: 8000 });
+                return 'navigation-failed';
             }
         },`);
 const homeResources = 'src/library/app/useLibraryHomeResources.ts';
@@ -511,12 +543,14 @@ replaceMobileAnchor(homeResources, '    surfaceRef.current = surface;', '    sur
 replaceMobileAnchor(homeResources, 'createLibraryHomePort(() => surfaceRef.current)', 'createLibraryHomePort(() => surfaceRef.current, collection => openCollectionRef.current?.(collection))');
 replaceMobileAnchor('src/components/app/Home.tsx', '{ active: !isHomeFullyHidden }', '{ active: !isHomeFullyHidden, openCollection: model.onOpenCollection }');
 replaceMobileAnchor('src/library/core/home/homeModel.contract.ts', '    importFolder(): Promise<number>;',
-    '    importFolder(): Promise<number>;\n    refreshesAfterImport?: boolean;');
+    "    importFolder(): Promise<number | 'cancelled' | 'failed' | 'navigation-failed'>;\n    refreshesAfterImport?: boolean;");
+replaceMobileAnchor('src/library/core/home/homeModel.contract.ts', "reason: 'busy' | 'unsupported' | 'failed'",
+    "reason: 'busy' | 'unsupported' | 'failed' | 'cancelled' | 'navigation-failed'");
 replaceMobileAnchor(homePort, '        localAvailability: () => getLocalLibraryAvailability(),',
     '        localAvailability: () => getLocalLibraryAvailability(),\n        refreshesAfterImport: isIosNativeRuntime(),');
 const homeActions = 'src/library/core/home/libraryHomeActions.service.ts';
 replaceMobileAnchor(homeActions, 'const imported = await port.importFolder();\n                if (imported > 0) void port.refreshLocalSongs();',
-    'const imported = await port.importFolder();\n                if (imported > 0 && !port.refreshesAfterImport) void port.refreshLocalSongs();');
+    "const imported = await port.importFolder();\n                if (typeof imported !== 'number') return { ok: false, reason: imported };\n                if (imported > 0 && !port.refreshesAfterImport) void port.refreshLocalSongs();");
 
 const bravaisStage = 'src/library/suites/bravais/BravaisStage.tsx';
 replaceMobileAnchor(bravaisStage, "import { resolveCurrentLayer, useBravaisStageStore } from './bravaisStageStore';",
@@ -571,8 +605,10 @@ replaceMobileAnchor(pagePonder, 'export const readVisiblePagePonderScope = (): P
 replaceMobileAnchor(pagePonder, '        const targetId = element.dataset.ponderPageScope;',
     "        const targetId = element.dataset.ponderPageScope;\n        if (skipSettings && (targetId === 'settings-page' || targetId === 'help-page')) continue;");
 replaceMobileAnchor(pagePonder, 'export const openPonderNavigation = (): void => {',
-    `export const openPagePonderFromSettings = (): void => {
-    const target = resolvePagePonderTarget(useAppViewStore.getState().view, readVisiblePagePonderScope(true));
+    `export const getPagePonderFromSettings = () => resolvePagePonderTarget(useAppViewStore.getState().view, readVisiblePagePonderScope(true));
+
+export const openPagePonderFromSettings = (): void => {
+    const target = getPagePonderFromSettings();
     if (!target) return;
     useSettingsModalStore.getState().closeSettings();
     usePonderStore.getState().openPonder(target);
@@ -581,10 +617,10 @@ replaceMobileAnchor(pagePonder, 'export const openPonderNavigation = (): void =>
 export const openPonderNavigation = (): void => {`);
 const helpPage = 'src/components/modal/settings/pages/HelpPage.tsx';
 replaceMobileAnchor(helpPage, "import { openPonderNavigation } from '../../../../services/ponder/pagePonderTarget';",
-    "import { openPagePonderFromSettings, openPonderNavigation } from '../../../../services/ponder/pagePonderTarget';\nimport { isIosNativeRuntime } from '../../../../services/iosLocalMusic';");
+    "import { getPagePonderFromSettings, openPagePonderFromSettings, openPonderNavigation } from '../../../../services/ponder/pagePonderTarget';\nimport { isIosNativeRuntime } from '../../../../services/iosLocalMusic';");
 replaceMobileAnchor(helpPage, '                    onClick={openPonderNavigation}\n                />', `                    onClick={openPonderNavigation}
                 />
-                {isIosNativeRuntime() && <Tile
+                {isIosNativeRuntime() && getPagePonderFromSettings() && <Tile
                     testId="help-current-page-ponder"
                     icon={CircleHelp}
                     title={t('ponder.openPage')}
@@ -611,6 +647,8 @@ replaceMobileAnchor('src/i18n/locales/en.ts', `    "ponderDescription": "Learn F
     `    "ponderDescription": "Learn Folia's basic controls and operating model",
     "iosPageHint": "Learn how to use the page you opened Settings from.",
     "iosGuideLocation": "On iPhone or iPad, open Settings → Help → Ponder this page for a guide to the page you were using.",`);
+replaceMobileAnchor('src/i18n/locales/zh-CN.ts', '  "localMusic": {\n    "iosMatch":', '  "localMusic": {\n    "importNavigationFailed": "歌曲已导入。当前无法打开曲库，请从首页进入。",\n    "iosMatch":');
+replaceMobileAnchor('src/i18n/locales/en.ts', '  "localMusic": {\n    "iosMatch":', '  "localMusic": {\n    "importNavigationFailed": "Songs were imported. Open your library from Home.",\n    "iosMatch":');
 for (const label of ['<title>Folia</title>', 'name="apple-mobile-web-app-title" content="Folia"', 'aria-label="Loading Folia"']) {
     replaceMobileAnchor('index.html', label, label.replace('Folia', 'Folia-Aria'));
 }

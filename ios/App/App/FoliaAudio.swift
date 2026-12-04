@@ -41,9 +41,8 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     private var lastNowPlaying: [String: Any] = [:]
     private var startedAt = Date()
     private var lifecycleObservers: [NSObjectProtocol] = []
-    private var lastPublishedAt = 0.0
-    private var lastNativeState = ""
-    private var lastNativeGeneration = -1
+    private var nativeProgress = FoliaNowPlayingProgress()
+    var writeNativeNowPlaying: ([String: Any]) -> Void = { MPNowPlayingInfoCenter.default().nowPlayingInfo = $0 }
     private lazy var native = FoliaNativePlayback(activateSession: { [weak self] in
         if let self { try self.activateSession() }
     }, didChange: { [weak self] snapshot in
@@ -238,29 +237,29 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func publish(_ snapshot: [String: Any]) {
-        let state = snapshot["state"] as? String ?? ""
-        let generation = snapshot["generation"] as? Int ?? -1
         let now = ProcessInfo.processInfo.systemUptime
         if let track = native.track {
             let metadataChanged = lastNowPlaying[MPMediaItemPropertyTitle] as? String != track.title
                 || lastNowPlaying[MPMediaItemPropertyArtist] as? String != track.artist
                 || lastNowPlaying[MPMediaItemPropertyAlbumTitle] as? String != track.album
-            if metadataChanged || state != lastNativeState || generation != lastNativeGeneration || now - lastPublishedAt >= 1 {
-                lastPublishedAt = now
+            if let progress = nativeProgress.update(snapshot, at: now, metadataChanged: metadataChanged) {
                 lastNowPlaying = [
                     MPMediaItemPropertyTitle: track.title,
                     MPMediaItemPropertyArtist: track.artist,
                     MPMediaItemPropertyAlbumTitle: track.album,
                     MPMediaItemPropertyPlaybackDuration: snapshot["duration"] as? Double ?? 0,
-                    MPNowPlayingInfoPropertyElapsedPlaybackTime: snapshot["position"] as? Double ?? 0,
-                    MPNowPlayingInfoPropertyPlaybackRate: snapshot["rate"] as? Double ?? 0,
+                    MPNowPlayingInfoPropertyElapsedPlaybackTime: progress.elapsed,
+                    MPNowPlayingInfoPropertyPlaybackRate: progress.rate,
                     MPNowPlayingInfoPropertyDefaultPlaybackRate: 1
                 ]
-                MPNowPlayingInfoCenter.default().nowPlayingInfo = lastNowPlaying
+                writeNativeNowPlaying(lastNowPlaying)
+                if progress.seekChanged, let seek = snapshot["seek"] as? [String: Any], let request = seek["id"] as? String {
+                    NSLog("[folia-seek] now-playing track=%@ item=%ld request=%@ phase=%@ sequence=%ld elapsed=%.3f rate=%.3f uptime=%.3f",
+                          track.id, native.generation, request, seek["phase"] as? String ?? "-",
+                          snapshot["sequence"] as? Int ?? -1, progress.elapsed, progress.rate, now)
+                }
             }
         }
-        lastNativeState = state
-        lastNativeGeneration = generation
         notifyListeners(Self.snapshotEvent, data: snapshot)
     }
 

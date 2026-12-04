@@ -13,6 +13,8 @@
 // 页面上可能同时存在多个 deck（舞台混合、切歌尾音），故给每个元素打标签并在提交时记录全部音轨，
 // 用来判断「请求是不是送给了当前发声音轨」。
 
+import type { IosPlaybackSnapshot } from './nativePlaybackClock';
+
 export type SeekPhase = 'release' | 'commit' | 'seeking' | 'seeked' | 'waiting' | 'stalled' | 'playing' | 'progress' | 'superseded' | 'timeout';
 
 export interface SeekEntry {
@@ -49,6 +51,28 @@ let active: SeekTrace | null = null;
 let lastRelease: { t: number; target: number; source: string; gestureId?: number } | null = null;
 let finishTimer: number | null = null;
 let progressFrame: number | null = null;
+let lastNativePhase = '';
+let lastDisplayPhase = '';
+let nativePhaseReceivedAt = 0;
+
+export function traceNativeSeekSnapshot(snapshot: IosPlaybackSnapshot): void {
+    const { seek, generation, sequence, position } = snapshot;
+    if (!seek) return;
+    const phase = `${generation}:${seek.serial}:${seek.phase}`;
+    if (phase === lastNativePhase) return;
+    lastNativePhase = phase;
+    nativePhaseReceivedAt = performance.now();
+    emit(`web snapshot item=${generation} sequence=${sequence} request=${seek.id} phase=${seek.phase} confirmed=${position} target=${seek.target}`);
+}
+
+export function traceNativeSeekDisplay(snapshot: IosPlaybackSnapshot, elapsed: number): void {
+    const { seek, generation, sequence } = snapshot;
+    if (!seek || (seek.phase === 'pending' && Math.abs(elapsed - seek.target) > 0.001)) return;
+    const phase = `${generation}:${seek.serial}:${seek.phase}`;
+    if (phase !== lastNativePhase || phase === lastDisplayPhase) return;
+    lastDisplayPhase = phase;
+    emit(`web progress item=${generation} sequence=${sequence} request=${seek.id} phase=${seek.phase} elapsed=${elapsed.toFixed(3)} snapshotToUiMs=${(performance.now() - nativePhaseReceivedAt).toFixed(1)}`);
+}
 
 function holder(): { log: SeekTrace[]; lines: string[] } {
     const win = window as unknown as { __foliaSeekLog?: SeekTrace[]; __foliaSeekLines?: string[] };
