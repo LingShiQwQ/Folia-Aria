@@ -92,6 +92,6 @@ export function describeMatchFailure(error: unknown): 'offline' | 'login' | 'tim
     return 'failed';
 }
 
-export function isAvailableMatchSource(source: string): boolean {
-    return !isIosNativeRuntime() || source !== 'netease' || Boolean(import.meta.env.VITE_NETEASE_API_BASE?.trim());
+export function iosMatchSources<T extends string>(offered: T[]): (T | 'netease' | 'qq')[] {
+    return isIosNativeRuntime() ? [...new Set<T | 'netease' | 'qq'>([...offered, 'netease', 'qq'])] : offered;
 }

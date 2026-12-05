@@ -8,9 +8,8 @@ struct CapacitorApp: App {
     var body: some Scene {
         WindowGroup {
             CapacitorView()
-                // SwiftUI reserves the sensor housing in portrait and landscape.
-                // The web layout handles the home indicator at the bottom.
-                .ignoresSafeArea(.container, edges: .bottom)
+                // Draw behind the status bar. Web controls read the top inset via viewport-fit=cover.
+                .ignoresSafeArea(.container, edges: [.top, .bottom])
                 .ignoresSafeArea(.keyboard)
                 .background(Color(red: 9 / 255, green: 9 / 255, blue: 11 / 255).ignoresSafeArea())
                 .onOpenURL { url in

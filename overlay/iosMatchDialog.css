@@ -4,7 +4,7 @@
     width: var(--match-width, 100%);
     height: var(--match-height, 100dvh);
     box-sizing: border-box;
-    padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+    padding: 8px max(8px, env(safe-area-inset-right))
         max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
 }
 
@@ -27,6 +27,10 @@ html[data-folia-ios-layout="sonnet"] body:has([data-ios-match])::after { display
     align-items: center;
     gap: 8px;
     padding: 8px 12px;
+}
+
+[data-ios-match] [data-match-header] {
+    padding-top: max(8px, calc(env(safe-area-inset-top, 0px) - 4px - var(--match-top, 0px)));
 }
 
 [data-ios-match] [data-match-header] button,

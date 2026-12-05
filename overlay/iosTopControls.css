@@ -1,0 +1,46 @@
+html[data-folia-ios] {
+    --ios-status-top: env(safe-area-inset-top, 0px);
+    --ios-control-top: calc(var(--ios-status-top) + 4px);
+}
+
+html[data-folia-ios] [data-ios-top-control],
+html[data-folia-ios] [data-folia-cut-in-title] {
+    top: max(1.25rem, var(--ios-control-top)) !important;
+}
+
+html[data-folia-ios] [data-folia-gridmap-header] {
+    padding-top: max(1.25rem, var(--ios-control-top)) !important;
+}
+
+html[data-folia-ios] [data-ios-grid-toolbar] {
+    /* Spend the toolbar's existing bottom padding before increasing its height. */
+    --toolbar-offset: max(0px, calc(var(--ios-control-top) - 2rem));
+    padding-top: calc(2rem + var(--toolbar-offset));
+    padding-bottom: max(0px, calc(2rem - var(--toolbar-offset)));
+}
+
+html[data-folia-ios] [data-ios-grid-search] {
+    padding-top: max(0px, calc(2 * (var(--ios-control-top) - 2rem)));
+}
+
+html[data-folia-ios] [data-bravais-seam-axis='x'] .bravais-seam-panel > .bravais-seam-crumbs {
+    margin-top: max(0px, calc(var(--ios-control-top) - 22px));
+}
+
+html[data-folia-ios] [data-bravais-seam-axis='x'] .bravais-seam-home-head {
+    padding-top: max(0px, calc(var(--ios-control-top) - 14px));
+}
+
+html[data-folia-ios] :is(.lattice-back, .lattice-sections-list) {
+    --window-buttons-drop: max(0px, calc(var(--ios-control-top) - 14px));
+}
+
+html[data-folia-ios] header:has([data-tui-back]),
+html[data-folia-ios] header:has([data-tui-section]) {
+    padding-top: max(.5rem, var(--ios-control-top));
+}
+
+/* The compact settings window is centered and already starts at 5vh. */
+html[data-folia-ios] :is([data-ios-settings-nav], #settings-nav-drawer) {
+    padding-top: max(.5rem, calc(var(--ios-control-top) - 5vh));
+}

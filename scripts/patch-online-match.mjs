@@ -5,7 +5,7 @@ export function patchOnlineMatch(replace) {
     replace(lyrics, "import { useTranslation } from 'react-i18next';",
         "import { useTranslation } from 'react-i18next';\nimport { useIosMatchDialog } from '../iosMatchDialog';");
     replace(metadata, "import { useMemo, useRef, useState } from 'react';",
-        "import { useEffect, useMemo, useRef, useState } from 'react';\nimport { describeMatchFailure, isAvailableMatchSource, useIosMatchDialog } from './iosMatchDialog';");
+        "import { useEffect, useMemo, useRef, useState } from 'react';\nimport { describeMatchFailure, iosMatchSources, useIosMatchDialog } from './iosMatchDialog';");
     replace(lyrics, '    const [isSaving, setIsSaving] = useState(false);',
         "    const match = useIosMatchDialog('lyrics');\n    const [isSaving, setIsSaving] = useState(false);");
     replace(metadata, '    const { t } = useTranslation();',
@@ -79,7 +79,7 @@ export function patchOnlineMatch(replace) {
     replace(metadata, "    const sources = useCrossSourceParticipants('metadata').ready as OnlineMetadataSource[];",
         `    const participants = useCrossSourceParticipants('metadata');
     const sources: OnlineMetadataSource[] = match.ios
-        ? Array.from(new Set(['deezer', ...participants.ready.filter(isAvailableMatchSource)]))
+        ? Array.from(new Set(['deezer', ...iosMatchSources(participants.ready)]))
         : participants.ready;`);
     replace(metadata, '    const requestIdRef = useRef(0);', `    const currentRequest = useRef<AbortController | null>(null);
     const [searched, setSearched] = useState(false);
@@ -119,7 +119,7 @@ export function patchOnlineMatch(replace) {
             if (requestId === requestIdRef.current) setResults([]);
         } finally {
             if (requestId === requestIdRef.current) setSearching(false);`,
-        `            const next = await searchOnlineMetadata(source, safeQuery, target, { signal: request.signal });
+        `            const next = await searchOnlineMetadata(source, safeQuery, target, { signal: request.signal, manual: true });
             if (currentRequest.current === request) setResults(next);
         } catch (error) {
             if (currentRequest.current === request) {
@@ -288,20 +288,26 @@ export function patchOnlineMatch(replace) {
 
 function patchMatchSearch(replace, lyricDir) {
     const metadata = 'src/services/onlineMetadataSearchService.ts';
+    replace(metadata, 'import { getLyricSourceAccess }', 'import { getIosManualMatchAccess, getLyricSourceAccess }');
+    replace(metadata, 'options: { limit?: number; signal?: AbortSignal }', 'options: { limit?: number; signal?: AbortSignal; manual?: boolean }');
     replace(metadata, "import type { LocalSongMetadataSource } from '../types/localLibrary';",
         "import type { LocalSongMetadataSource } from '../types/localLibrary';\nimport { searchIosMatchMetadata } from './iosLocalMusic';");
     replace(metadata, '    const results = await waitForProvider(getLyricSourceAccess(source).search(safeQuery, limit, target), options.signal);',
         `    const request = source === 'deezer'
         ? searchIosMatchMetadata(safeQuery, limit)
-        : getLyricSourceAccess(source).search(safeQuery, limit, target);
+        : (options.manual ? getIosManualMatchAccess(source) : getLyricSourceAccess(source)).search(safeQuery, limit, target);
     const results = await waitForProvider(request, options.signal);`);
 
     const coverCache = 'src/services/coverCache.ts';
     replace(coverCache, "import { isCoverFetchedThroughProxy } from '../utils/coverUrl';",
-        "import { isCoverFetchedThroughProxy } from '../utils/coverUrl';\nimport { isIosNativeRuntime } from './iosLocalMusic';");
+        "import { isCoverFetchedThroughProxy } from '../utils/coverUrl';\nimport { isIosNativeRuntime } from './iosLocalMusic';\nimport { fetchIosProviderCover } from './iosProviderMatch';");
     replace(coverCache, `    const response = await fetch(buildCoverRequestUrl(coverUrl), { mode: 'cors' });
     if (response.ok === false) throw new Error(\`Cover request failed: \${response.status}\`);
-    return await response.blob();`, `    const abort = isIosNativeRuntime() ? new AbortController() : null;
+    return await response.blob();`, `    if (isIosNativeRuntime()) {
+        const nativeCover = await fetchIosProviderCover(coverUrl);
+        if (nativeCover) return nativeCover;
+    }
+    const abort = isIosNativeRuntime() ? new AbortController() : null;
     const timeout = abort ? setTimeout(() => abort.abort(), 8000) : undefined;
     try {
         const response = await fetch(buildCoverRequestUrl(coverUrl), { mode: 'cors', signal: abort?.signal });
@@ -313,8 +319,8 @@ function patchMatchSearch(replace, lyricDir) {
 
     const hook = lyricDir + 'useLyricMatchSearch.ts';
     replace(hook, "import { useEffect, useRef, useState } from 'react';",
-        "import { useEffect, useRef, useState } from 'react';\nimport { describeMatchFailure, isAvailableMatchSource } from '../iosMatchDialog';\nimport { isIosNativeRuntime } from '../../../services/iosLocalMusic';");
-    replace(hook, '    const offered = useLyricMatchSources();', '    const offered = useLyricMatchSources().filter(isAvailableMatchSource);');
+        "import { useEffect, useRef, useState } from 'react';\nimport { describeMatchFailure, iosMatchSources } from '../iosMatchDialog';\nimport { isIosNativeRuntime } from '../../../services/iosLocalMusic';");
+    replace(hook, '    const offered = useLyricMatchSources();', '    const offered = iosMatchSources(useLyricMatchSources());');
     replace(hook, 'useState<LyricProviderSource>(LYRIC_SOURCES[0].id);',
         "useState<LyricProviderSource>(() => isIosNativeRuntime() ? 'amll' : LYRIC_SOURCES[0].id);");
     replace(hook, '    const [isSearching, setIsSearching] = useState(false);',
@@ -376,7 +382,14 @@ function patchMatchSearch(replace, lyricDir) {
 
     const sources = 'src/utils/lyrics/lyricMatchSources.ts';
     replace(sources, "import { getOnlineMusicProvider } from '../../services/onlineMusic/providerRegistry';",
-        "import { getOnlineMusicProvider } from '../../services/onlineMusic/providerRegistry';\nimport { isIosNativeRuntime } from '../../services/iosLocalMusic';");
+        "import { getOnlineMusicProvider } from '../../services/onlineMusic/providerRegistry';\nimport { isIosNativeRuntime } from '../../services/iosLocalMusic';\nimport { fetchIosProviderLyrics, isIosMatchProvider, searchIosProvider } from '../../services/iosProviderMatch';");
+    replace(sources, 'export async function searchLyricsByMatchSource(', `export function getIosManualMatchAccess(source: LyricProviderSource): LyricSourceAccess {
+    const access = getLyricSourceAccess(source);
+    if (!isIosNativeRuntime() || !isIosMatchProvider(source)) return access;
+    return { ...access, search: (query, limit) => searchIosProvider(source, query, limit), fetch: song => fetchIosProviderLyrics(source, song) };
+}
+
+export async function searchLyricsByMatchSource(`);
     replace(sources, '    target: LyricMatchSearchTarget,\n): Promise<SongResult[]> {\n    for (const params',
         '    target: LyricMatchSearchTarget,\n    reportErrors = false,\n): Promise<SongResult[]> {\n    for (const params');
     replace(sources, 'searchAmllDbSongs(params, AMLL_DB_SEARCH_PAGE_SIZE)', 'searchAmllDbSongs(params, AMLL_DB_SEARCH_PAGE_SIZE, reportErrors)');
@@ -385,9 +398,9 @@ function patchMatchSearch(replace, lyricDir) {
         'fetchAmllDbLyrics(platform, getAmllDbMusicIds(platform, song), reportErrors)');
     replace(sources, '    return sortByMatchScore(await getLyricSourceAccess(source).search(query, MATCH_WINDOW_SEARCH_LIMIT, target), target);',
         `    if (source === 'amll' && isIosNativeRuntime()) return searchAmllDbLyricCandidates(query, target, true);
-    return sortByMatchScore(await getLyricSourceAccess(source).search(query, MATCH_WINDOW_SEARCH_LIMIT, target), target);`);
+    return sortByMatchScore(await getIosManualMatchAccess(source).search(query, MATCH_WINDOW_SEARCH_LIMIT, target), target);`);
     replace(sources, '    const result = await getLyricSourceAccess(source).fetch(selectedResult, { chorusRanges: [] });',
         `    const result = source === 'amll' && isIosNativeRuntime()
         ? await fetchAmllDbCandidateLyrics(selectedResult, true)
-        : await getLyricSourceAccess(source).fetch(selectedResult, { chorusRanges: [] });`);
+        : await getIosManualMatchAccess(source).fetch(selectedResult, { chorusRanges: [] });`);
 }

@@ -53,22 +53,21 @@ html[data-folia-ios-layout='sonnet'] body::after {
     color: var(--text-primary, #fff);
 }
 
-/* 3. 顶部控制条让出安全区：首页标签行、目录页玻璃头、悬浮标题钮。 */
+/* 3. 次级标签行与目录页玻璃头的水平边距。顶部避让由共享控件样式处理。 */
 html[data-folia-ios-layout='sonnet'] [data-folia-home-header='true'] {
-    top: var(--folia-ios-top) !important;
+    top: var(--folia-ios-edge);
     padding-left: var(--folia-ios-left) !important;
     padding-right: var(--folia-ios-right) !important;
 }
 
 html[data-folia-ios-layout='sonnet'] [data-folia-gridmap-header='true'] {
-    padding-top: var(--folia-ios-top) !important;
     padding-left: var(--folia-ios-left) !important;
     padding-right: var(--folia-ios-right) !important;
 }
 
 /* 居中的悬浮标题钮：margin 只会挪一半高度，直接改 top。 */
 html[data-folia-ios-layout='sonnet'] [data-folia-cut-in-title='true'] {
-    top: var(--folia-ios-top) !important;
+    top: var(--folia-ios-edge);
 }
 
 /* 4. 右下角墙面工具：从贴边改成安全区 + 边距，顶部预留跟着首页控制条一起加高。 */
@@ -85,7 +84,7 @@ html[data-folia-ios-layout='sonnet'] .lattice-tools {
     /* 5. 侧切面板（专辑 / 目录 / 艺人）：面板自己是唯一滚动区，
        底部留出可见胶囊的位置（上游 bottom 已按胶囊高度算好）。 */
     html[data-folia-ios-layout='sonnet'] [data-folia-cut-in-panel='true'] {
-        top: var(--folia-ios-top) !important;
+        top: var(--folia-ios-edge);
         left: var(--folia-ios-left) !important;
         width: min(320px, calc(100vw - var(--folia-ios-left) - var(--folia-ios-right))) !important;
         padding: 14px !important;
@@ -162,17 +161,17 @@ html[data-folia-ios-layout='sonnet'] .lattice-tools {
     }
 }
 
-/* 8. 弹层外壳：整屏遮罩先让出安全区，面板高度按动态视口算，
+/* 8. 弹层遮罩覆盖整屏，按钮行留出顶部空间，面板高度按动态视口算，
    横屏矮机上也保证底部按钮在可视区内。vh 兜底，dvh 覆盖。 */
 html[data-folia-ios-layout='sonnet'] [data-folia-sheet='true'] {
-    padding: var(--folia-ios-top) var(--folia-ios-right) var(--folia-ios-bottom) var(--folia-ios-left) !important;
+    padding: 16px var(--folia-ios-right) var(--folia-ios-bottom) var(--folia-ios-left);
 }
 
 html[data-folia-ios-layout='sonnet'] [data-folia-sheet='true'] .st-window {
-    max-height: calc(100vh - var(--folia-ios-top) - var(--folia-ios-bottom));
-    max-height: calc(100dvh - var(--folia-ios-top) - var(--folia-ios-bottom));
+    max-height: calc(100vh - 16px - var(--folia-ios-bottom));
+    max-height: calc(100dvh - 16px - var(--folia-ios-bottom));
 }
 
 html[data-folia-ios-layout='sonnet'] [data-folia-sheet='true'] .st-window > header {
-    padding-top: 12px !important;
+    padding-top: max(12px, calc(var(--folia-ios-safe-top) - 12px));
 }

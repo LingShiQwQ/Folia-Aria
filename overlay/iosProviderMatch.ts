@@ -1,0 +1,95 @@
+import type { Artist, SongResult } from '../types';
+import { parseLyricsAsync } from '../utils/lyrics/workerClient';
+
+type Source = 'netease' | 'qq';
+export const isIosMatchProvider = (source: string): source is Source => source === 'qq' || source === 'netease';
+const origins = { netease: 'https://music.163.com/', qq: 'https://y.qq.com/' };
+const qqApi = 'https://c.y.qq.com/';
+
+interface HttpReply {
+    status: number;
+    data: unknown;
+    headers: Record<string, string>;
+}
+interface HttpBridge {
+    get(options: { url: string; headers: Record<string, string>; responseType: string; readTimeout: number; connectTimeout: number }): Promise<HttpReply>;
+}
+
+async function get(url: URL, source: Source, responseType = 'json') {
+    const bridge = (window as unknown as { Capacitor?: { Plugins?: { CapacitorHttp?: HttpBridge } } }).Capacitor?.Plugins?.CapacitorHttp;
+    if (!bridge) throw new Error('Native HTTP bridge unavailable');
+    const reply = await bridge.get({ url: url.href, headers: { Referer: origins[source] }, responseType, readTimeout: 8000, connectTimeout: 8000 });
+    if (reply.status < 200 || reply.status >= 300) throw Object.assign(new Error('Match HTTP ' + reply.status), { code: String(reply.status) });
+    return reply;
+}
+
+async function query<T extends { code: number }>(source: Source, path: string, params: Record<string, string>): Promise<T> {
+    const url = new URL(path, source === 'qq' ? qqApi : origins.netease);
+    url.search = new URLSearchParams(params).toString();
+    const { data } = await get(url, source);
+    const body = (typeof data === 'string' ? JSON.parse(data) : data) as T;
+    if (body?.code !== (source === 'qq' ? 0 : 200)) throw new Error(source + ' request failed: ' + body?.code);
+    return body;
+}
+
+interface NeteaseSong { id: number; name: string; artists: Artist[]; album: { id: number; name: string; picUrl?: string }; duration: number }
+interface QqSong { songid: number; songmid: string; songname: string; singer: Artist[]; albummid: string; albumname: string; interval: number }
+
+export async function searchIosProvider(source: Source, text: string, limit: number): Promise<SongResult[]> {
+    const search = text.trim().replace(/\s+-\s+/g, ' ');
+    if (source === 'qq') {
+        const reply = await query<{ code: number; data: { song: { list: QqSong[] } } }>('qq', 'soso/fcgi-bin/client_search_cp',
+            { w: search, n: String(limit), p: '1', format: 'json' });
+        return reply.data.song.list.filter(row => row.songmid && row.songname).map(row => ({
+            id: row.songid, qqMid: row.songmid, name: row.songname, artists: row.singer,
+            album: { id: row.albummid, name: row.albumname, coverUrl: row.albummid ? 'https://y.gtimg.cn/music/photo_new/T002R500x500M000' + row.albummid + '.jpg' : undefined },
+            durationMs: row.interval * 1000,
+            sourceRef: { kind: 'online', providerId: 'qq', mediaId: row.songmid, providerData: { songId: row.songid } },
+        }));
+    }
+    const reply = await query<{ code: number; result: { songs?: NeteaseSong[]; songCount?: number } }>('netease', 'api/search/get',
+        { s: search, limit: String(limit), type: '1', offset: '0' });
+    if (!Array.isArray(reply.result?.songs) && reply.result?.songCount !== 0) throw new Error('Invalid NetEase search response');
+    const rows = reply.result.songs ?? [];
+    if (!rows.length) return [];
+    // Search often omits artwork. Fetch the page of album covers in one request.
+    const details = await query<{ code: number; songs: NeteaseSong[] }>('netease', 'api/song/detail/',
+        { ids: JSON.stringify(rows.map(row => row.id)) }).catch(() => null);
+    const covers = new Map(details?.songs?.map(row => [row.id, row.album?.picUrl]));
+    return rows.map(row => ({
+        id: row.id, name: row.name, artists: row.artists,
+        album: { id: row.album.id, name: row.album.name, coverUrl: (covers.get(row.id) || row.album.picUrl)?.replace(/^http:/, 'https:') },
+        durationMs: row.duration, sourceRef: { kind: 'online', providerId: 'netease', mediaId: String(row.id) },
+    }));
+}
+
+export async function fetchIosProviderLyrics(source: Source, song: SongResult) {
+    let text: string | undefined, translation: string | undefined;
+    if (source === 'qq') {
+        const mid = song.qqMid || (song.sourceRef?.kind === 'online' ? song.sourceRef.mediaId : undefined);
+        if (!mid) throw new Error('Missing QQ song MID');
+        const reply = await query<{ code: number; retcode?: number; lyric?: string; trans?: string }>('qq', 'lyric/fcgi-bin/fcg_query_lyric_new.fcg',
+            { songmid: String(mid), format: 'json', nobase64: '1' });
+        if (reply.retcode) throw new Error('QQ lyric request failed: ' + reply.retcode);
+        text = reply.lyric;
+        translation = reply.trans;
+    } else {
+        const reply = await query<{ code: number; nolyric?: boolean; lrc?: { lyric: string }; tlyric?: { lyric: string } }>('netease', 'api/song/lyric',
+            { id: String(song.id), lv: '1', tv: '1' });
+        if (reply.nolyric) return { lyrics: null, isPureMusic: true };
+        text = reply.lrc?.lyric;
+        translation = reply.tlyric?.lyric;
+    }
+    return { lyrics: text ? await parseLyricsAsync('lrc', text, translation) : null, isPureMusic: false };
+}
+
+export async function fetchIosProviderCover(raw: string): Promise<Blob | null> {
+    if (!/^https:\/\//i.test(raw)) return null;
+    const url = new URL(raw);
+    const source = url.hostname.endsWith('.music.126.net') ? 'netease' : url.hostname === 'y.gtimg.cn' ? 'qq' : null;
+    if (!source) return null;
+    const reply = await get(url, source, 'arraybuffer');
+    const type = Object.entries(reply.headers).find(([key]) => key.toLowerCase() === 'content-type')?.[1].split(';')[0];
+    if (!type?.startsWith('image/') || typeof reply.data !== 'string' || reply.data.length > 22400000) throw new Error('Invalid provider cover');
+    return new Blob([Uint8Array.from(atob(reply.data), char => char.charCodeAt(0))], { type });
+}

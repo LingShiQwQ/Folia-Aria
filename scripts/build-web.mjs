@@ -104,7 +104,9 @@ const sonnetPatch = sonnetLayout
     ? `\n// ${SONNET_MARKER}:begin Sonnet 移动样式预览（构建参数 FOLIA_IOS_LAYOUT=sonnet）。\nimport './iosSonnet.css';\nif (import.meta.env.VITE_FOLIA_IOS_LAYOUT === 'sonnet' && (window.location.search.includes('sonnet=1') || (window as unknown as { Capacitor?: { getPlatform?: () => string } }).Capacitor?.getPlatform?.() === 'ios')) {\n    document.documentElement.dataset.foliaIosLayout = 'sonnet';\n}\n// ${SONNET_MARKER}:end\n`
     : '';
 const lifecyclePatch = `// ${LIFECYCLE_MARKER}:begin
-import { installIosLifecycleTrace } from './services/iosLocalMusic';
+import './iosTopControls.css';
+import { installIosLifecycleTrace, isIosNativeRuntime } from './services/iosLocalMusic';
+if (isIosNativeRuntime()) document.documentElement.dataset.foliaIos = 'true';
 installIosLifecycleTrace();
 // ${LIFECYCLE_MARKER}:end
 `;
@@ -129,6 +131,8 @@ console.log(`  src/debug/fixtureData.ts ✓（wav base64 ${fixtureWavB64.length}
 // folia-ios-native 块再插入，所以改这里的补丁内容不会被上一次构建污染）。
 step('2b/6 写入 iOS 原生分支补丁');
 fs.copyFileSync(path.join(REPO, 'overlay', 'iosLocalMusic.ts'), path.join(REF, 'src', 'services', 'iosLocalMusic.ts'));
+fs.copyFileSync(path.join(REPO, 'overlay', 'iosProviderMatch.ts'), path.join(REF, 'src', 'services', 'iosProviderMatch.ts'));
+fs.copyFileSync(path.join(REPO, 'overlay', 'iosTopControls.css'), path.join(REF, 'src', 'iosTopControls.css'));
 fs.copyFileSync(path.join(REPO, 'overlay', 'iosAudioBridge.ts'), path.join(REF, 'src', 'services', 'iosAudioBridge.ts'));
 fs.copyFileSync(path.join(REPO, 'overlay', 'rangeSeek.ts'), path.join(REF, 'src', 'services', 'rangeSeek.ts'));
 fs.copyFileSync(path.join(REPO, 'overlay', 'seekTrace.ts'), path.join(REF, 'src', 'services', 'seekTrace.ts'));
@@ -804,7 +808,20 @@ replaceMobileAnchor('src/library/suites/grid/artist/ArtistGridView.tsx', 'classN
 // 首页顶部控制行（标签 + 动作药丸）。
 replaceMobileAnchor('src/library/suites/grid/home/DesktopGrid3DSurface.tsx', 'className="pointer-events-none absolute inset-x-0 top-2 z-10"',
     'data-folia-home-header="true" className="pointer-events-none absolute inset-x-0 top-2 z-10"');
-console.log(`  移动样式锚点标记 17 处 ✓`);
+for (const [file, anchor] of [
+    ['src/components/visualizer/usePlayerChrome.tsx', "className={`absolute ${lowerBackButton ? 'top-12' : 'top-6'}"],
+    ['src/library/suites/grid/collection/GridView.tsx', "className={`absolute left-6 ${lowerBackButton"],
+    ['src/library/suites/grid/artist/ArtistGridView.tsx', "className={`absolute ${lowerBackButton ? 'top-6' : 'top-0'}"],
+    ['src/library/suites/grid/collection/GridView.tsx', 'className="absolute right-6 top-5 z-[70]'],
+    ['src/library/suites/grid/artist/ArtistGridView.tsx', 'className="absolute right-6 top-5 z-[70]'],
+]) replaceMobileAnchor(file, anchor, 'data-ios-top-control ' + anchor);
+replaceMobileAnchor('src/components/modal/settings/navigation/SettingsCompactNav.tsx',
+    '<div className="relative z-20 flex shrink-0', '<div data-ios-settings-nav className="relative z-20 flex shrink-0');
+const gridHome = 'src/library/suites/grid/home/Grid3D.tsx';
+replaceMobileAnchor(gridHome, 'className="items-center w-full max-w-7xl mx-auto',
+    'data-ios-grid-toolbar className="items-center w-full max-w-7xl mx-auto');
+replaceMobileAnchor(gridHome, 'className="absolute inset-0 flex items-center px-4 md:px-8 transition-transform',
+    'data-ios-grid-search className="absolute inset-0 flex items-center px-4 md:px-8 transition-transform');
 console.log(`  src/services/iosLocalMusic.ts + 上游原生分支补丁 ✓`);
 
 // Windows 下 .cmd 垫片必须经 shell 启动，否则 spawnSync 报 EINVAL；macOS/Linux 没有 .cmd。
