@@ -1,6 +1,6 @@
 // 整目录导入的原位索引。
 //
-// 这个文件只依赖 Foundation / AVFoundation / UniformTypeIdentifiers，不引入 Capacitor，
+// 这个文件只依赖系统框架，不引入 Capacitor，
 // 所以同一个文件可以既编进 App 目标又编进 AppTests 目标，在模拟器里直接单测。
 //
 // 曲目身份用「来源标识 + 相对路径」的哈希：重复扫描同一棵树时，同一首歌拿到同一个 id，
@@ -9,6 +9,7 @@
 
 import AVFoundation
 import Foundation
+import ImageIO
 import UniformTypeIdentifiers
 
 /// 一次目录扫描的结果。
@@ -215,6 +216,7 @@ enum FoliaDirectoryScanner {
             record["title"] = item.stem
             record["addedAt"] = Date().timeIntervalSince1970 * 1000
             let download = try? item.url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey])
+            record["tagsDeferred"] = download?.ubiquitousItemDownloadingStatus == .notDownloaded
             record["duration"] = download?.ubiquitousItemDownloadingStatus == .notDownloaded ? 0 : autoreleasepool {
                 durationMilliseconds(of: item.url)
             }
@@ -274,6 +276,305 @@ enum FoliaDirectoryScanner {
     /// 配对键：目录 + 小写文件名（不含扩展名）。
     private static func lyricKey(directory: String, stem: String) -> String {
         return "\(directory)\u{1}\(stem.lowercased())"
+    }
+
+    static func audioTags(at url: URL) throws -> [String: Any] {
+        if url.pathExtension.lowercased() == "flac", let tags = try flacComments(at: url) {
+            return tags
+        }
+        let asset = AVURLAsset(url: url)
+        guard asset.isReadable else { throw CocoaError(.fileReadCorruptFile) }
+        // commonMetadata 是归一化子集；asset.metadata 保留格式专属帧（ID3 USLT/SYLT、
+        // iTunes trkn/disk/covr、QuickTime artwork）。两者合并后按值去重。
+        let items = asset.metadata + asset.commonMetadata
+        for key in ["metadata", "commonMetadata"] {
+            var error: NSError?
+            switch asset.statusOfValue(forKey: key, error: &error) {
+            case .failed:
+                if let error { throw error }
+                throw CocoaError(.fileReadUnknown)
+            case .cancelled:
+                throw CancellationError()
+            default:
+                break
+            }
+        }
+        // UTF-16(BOM) 文本帧可能带回前导 BOM，统一剥掉。
+        func strippedText(_ value: String?) -> String? {
+            guard var text = value?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+            if text.first == "\u{FEFF}" { text.removeFirst() }
+            return text.isEmpty ? nil : text
+        }
+        func texts(_ identifier: AVMetadataIdentifier) -> [String] {
+            AVMetadataItem.metadataItems(from: items, filteredByIdentifier: identifier)
+                .compactMap { strippedText($0.stringValue) }
+        }
+        var artists: [String] = []
+        for identifier in [AVMetadataIdentifier.commonIdentifierArtist, .iTunesMetadataArtist] {
+            for value in texts(identifier) where !artists.contains(value) { artists.append(value) }
+        }
+        var tags: [String: Any] = ["artists": artists]
+        tags["title"] = texts(.commonIdentifierTitle).first ?? texts(.iTunesMetadataSongName).first
+        tags["album"] = texts(.commonIdentifierAlbumName).first ?? texts(.iTunesMetadataAlbum).first
+        // 曲号/碟号：值可能是数字，也可能是 "3/12" 这样的文本。
+        for (key, identifiers) in [("trackNumber", [AVMetadataIdentifier.iTunesMetadataTrackNumber, .id3MetadataTrackNumber]),
+                                   ("discNumber", [AVMetadataIdentifier.iTunesMetadataDiscNumber, .id3MetadataPartOfASet])] {
+            for identifier in identifiers {
+                guard let item = AVMetadataItem.metadataItems(from: items, filteredByIdentifier: identifier).first else { continue }
+                if let number = item.numberValue?.intValue, number > 0 {
+                    tags[key] = number
+                    break
+                }
+                if let number = leadingTrackNumber(item.stringValue ?? ""), number > 0 {
+                    tags[key] = number
+                    break
+                }
+            }
+        }
+        var artworkUnavailable = false
+        var artworkOversized = false
+        for identifier in [AVMetadataIdentifier.commonIdentifierArtwork, .iTunesMetadataCoverArt,
+                           .id3MetadataAttachedPicture, .quickTimeMetadataArtwork] {
+            for item in AVMetadataItem.metadataItems(from: items, filteredByIdentifier: identifier) {
+                guard let data = item.dataValue, !data.isEmpty else {
+                    artworkUnavailable = true
+                    continue
+                }
+                guard data.count <= maxCoverBytes else {
+                    artworkOversized = true
+                    continue
+                }
+                guard let mime = imageMime(for: data) else {
+                    artworkUnavailable = true
+                    continue
+                }
+                guard storedCoverMimes.contains(mime) else { continue }
+                tags["coverBase64"] = data.base64EncodedString()
+                tags["coverMime"] = mime
+                break
+            }
+            if tags["coverBase64"] != nil { break }
+        }
+        tags["coverStatus"] = coverStatus(present: tags["coverBase64"] != nil,
+                                          unavailable: artworkUnavailable, oversized: artworkOversized)
+        // 歌词：USLT/SYLT/©lyr。选择逻辑镜像上游 metadataParser.worker：
+        // 先按语言或描述区分正文和译文，再各自优先选有时间轴的版本。
+        struct LyricCandidate {
+            let text: String
+            let translation: Bool
+            let timeline: Bool
+            let language: String?
+        }
+        var candidates: [LyricCandidate] = []
+        for identifier in [AVMetadataIdentifier.id3MetadataUnsynchronizedLyric, .id3MetadataSynchronizedLyric,
+                           .iTunesMetadataLyrics] {
+            for item in AVMetadataItem.metadataItems(from: items, filteredByIdentifier: identifier) {
+                guard let raw = strippedText(item.stringValue) else { continue }
+                let language = (strippedText(item.extendedLanguageTag) ?? item.locale?.identifier(.bcp47))?.lowercased()
+                let descriptor = (item.extraAttributes?.values.compactMap { $0 as? String } ?? [])
+                    .joined(separator: " ").lowercased()
+                let primaryLanguage = language?.split(separator: "-").first.map(String.init) ?? ""
+                let translation = ["chi", "zho", "zh"].contains(primaryLanguage)
+                    || descriptor.contains("trans") || descriptor.contains("译")
+                let timeline = lyricTimelinePattern.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)) != nil
+                let candidate = LyricCandidate(text: raw, translation: translation, timeline: timeline, language: language)
+                if let duplicate = candidates.firstIndex(where: { $0.text == raw }) {
+                    if candidates[duplicate].language == nil, language != nil {
+                        candidates[duplicate] = candidate
+                    }
+                } else {
+                    candidates.append(candidate)
+                }
+            }
+        }
+        if !candidates.isEmpty {
+            func best(_ group: [LyricCandidate]) -> LyricCandidate? {
+                group.first(where: { $0.timeline }) ?? group.first
+            }
+            let originals = candidates.filter { !$0.translation }
+            let translations = candidates.filter { $0.translation }
+            let bestOriginal = best(originals) ?? best(translations)
+            let bestTranslation = originals.isEmpty ? nil : best(translations)
+            tags["lyrics"] = bestOriginal?.text
+            tags["translationLyrics"] = bestTranslation?.text
+            tags["lyricsLanguage"] = bestOriginal?.language
+            tags["lyricsHasTimeline"] = bestOriginal?.timeline ?? false
+        } else if let legacy = strippedText(asset.lyrics) {
+            // 旧系统映射的兜底：AVAsset.lyrics 按 locale 匹配单一值（iOS 16 起 deprecated 仍可用）。
+            tags["lyrics"] = legacy
+            tags["lyricsHasTimeline"] = lyricTimelinePattern.firstMatch(in: legacy, range: NSRange(legacy.startIndex..., in: legacy)) != nil
+        }
+        return tags
+    }
+
+    /// "3" / "3/12" / " 12 " → 前导整数；非数字返回 nil。
+    private static func leadingTrackNumber(_ value: String) -> Int? {
+        let head = value.split(separator: "/").first.map(String.init) ?? value
+        let digits = head.trimmingCharacters(in: .whitespaces).prefix(while: { $0.isNumber })
+        return Int(digits)
+    }
+
+    private static let storedCoverMimes: Set<String> = ["image/avif", "image/bmp", "image/gif", "image/jpeg", "image/png", "image/webp"]
+
+    private static func imageMime(for data: Data) -> String? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let identifier = CGImageSourceGetType(source),
+              let type = UTType(identifier as String), type.conforms(to: .image),
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else { return nil }
+        // 解码缩略图验证像素，限制解码后保留的尺寸。
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 64,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) != nil,
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else { return nil }
+        return type.preferredMIMEType
+    }
+
+    private static func coverStatus(present: Bool, unavailable: Bool, oversized: Bool) -> String {
+        if present { return "present" }
+        if unavailable { return "unavailable" }
+        return oversized ? "oversized" : "absent"
+    }
+
+    private static let lyricTimelinePattern = try! NSRegularExpression(pattern: "\\[\\d{1,2}:\\d{2}")
+    private static let maxCoverBytes = 8 * 1024 * 1024
+    // FLAC 图片块还包含媒体类型、说明及图像属性。
+    private static let maxPictureBlockBytes = maxCoverBytes + 1024 * 1024
+    private typealias FlacPicture = (type: Int, mime: String, data: Data)
+    private enum FlacPictureError: Error { case unavailable, oversized, unsupported }
+
+    // 读取 Vorbis comment 和 PICTURE 块，按块长度跳过其余元数据。
+    private static func flacComments(at url: URL) throws -> [String: Any]? {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        guard try file.read(upToCount: 4) == Data("fLaC".utf8) else { return nil }
+        let fileEnd = try file.seekToEnd()
+        try file.seek(toOffset: 4)
+        var tags: [String: Any] = [:]
+        var artists: [String] = []
+        var cover: FlacPicture?
+        var artworkUnavailable = false
+        var artworkOversized = false
+        func considerPicture(_ read: () throws -> Data) {
+            do {
+                let picture = try flacPicture(from: read())
+                if cover == nil || (picture.type == 3 && cover?.type != 3) { cover = picture }
+            } catch FlacPictureError.unsupported {
+                return
+            } catch FlacPictureError.oversized {
+                artworkOversized = true
+            } catch {
+                artworkUnavailable = true
+            }
+        }
+        while true {
+            guard let header = try file.read(upToCount: 4), header.count == 4 else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            let type = header[0] & 0x7f
+            let size = Int(header[1]) << 16 | Int(header[2]) << 8 | Int(header[3])
+            let end = try file.offset() + UInt64(size)
+            let last = header[0] & 0x80 != 0
+            if end > fileEnd {
+                guard type == 6, last else { throw CocoaError(.fileReadCorruptFile) }
+                artworkUnavailable = true
+                break
+            }
+            if type == 4 {
+                guard let block = try file.read(upToCount: size), block.count == size else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                var cursor = 0
+                func length() throws -> Int {
+                    guard cursor + 4 <= size else { throw CocoaError(.fileReadCorruptFile) }
+                    defer { cursor += 4 }
+                    return (0..<4).reduce(0) { $0 | Int(block[cursor + $1]) << (8 * $1) }
+                }
+                let vendorLength = try length()
+                cursor += vendorLength
+                let count = try length()
+                for _ in 0..<count {
+                    let n = try length()
+                    guard cursor + n <= size else { throw CocoaError(.fileReadCorruptFile) }
+                    defer { cursor += n }
+                    let parts = String(decoding: block[cursor..<cursor+n], as: UTF8.self)
+                        .split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                    guard parts.count == 2 else { continue }
+                    let key = parts[0].uppercased()
+                    let value = String(parts[1])
+                    if value.isEmpty, key != "METADATA_BLOCK_PICTURE" { continue }
+                    switch key {
+                    case "TITLE": tags["title"] = value
+                    case "ARTIST": artists.append(value)
+                    case "ALBUM": tags["album"] = value
+                    case "LYRICS", "UNSYNCEDLYRICS": tags["lyrics"] = value
+                    case "TRANSLATED-LYRICS", "TRANSLATEDLYRICS": tags["translationLyrics"] = value
+                    case "TRACKNUMBER":
+                        if let number = leadingTrackNumber(value) { tags["trackNumber"] = number }
+                    case "DISCNUMBER":
+                        if let number = leadingTrackNumber(value) { tags["discNumber"] = number }
+                    case "METADATA_BLOCK_PICTURE":
+                        considerPicture {
+                            let limit = ((maxPictureBlockBytes + 2) / 3) * 4
+                            guard value.utf8.count <= limit else { throw FlacPictureError.oversized }
+                            guard let block = Data(base64Encoded: value) else { throw FlacPictureError.unavailable }
+                            return block
+                        }
+                    default: break
+                    }
+                }
+            } else if type == 6 {
+                considerPicture {
+                    guard size <= maxPictureBlockBytes else { throw FlacPictureError.oversized }
+                    guard size > 0, let block = try file.read(upToCount: size), block.count == size else {
+                        throw FlacPictureError.unavailable
+                    }
+                    return block
+                }
+            }
+            if last { break }
+            try file.seek(toOffset: end)
+        }
+        tags["artists"] = artists
+        if let cover {
+            tags["coverMime"] = cover.mime
+            tags["coverBase64"] = cover.data.base64EncodedString()
+        }
+        tags["coverStatus"] = coverStatus(present: cover != nil, unavailable: artworkUnavailable,
+                                          oversized: artworkOversized)
+        return tags
+    }
+
+    // FLAC PICTURE 块与 METADATA_BLOCK_PICTURE 解码后的结构相同。
+    private static func flacPicture(from block: Data) throws -> FlacPicture {
+        guard block.count <= maxPictureBlockBytes else { throw FlacPictureError.oversized }
+        var cursor = 0
+        func take(_ count: Int) -> Data? {
+            guard count >= 0, count <= block.count - cursor else { return nil }
+            defer { cursor += count }
+            return block.subdata(in: cursor..<(cursor + count))
+        }
+        func readLength() -> Int? {
+            guard let bytes = take(4) else { return nil }
+            return bytes.reduce(0) { $0 << 8 | Int($1) }
+        }
+        guard let type = readLength(), let mimeLength = readLength(),
+              let mimeData = take(mimeLength),
+              let mime = String(data: mimeData, encoding: .ascii),
+              mime != "-->",
+              let descriptionLength = readLength(), take(descriptionLength) != nil,
+              take(16) != nil,  // 宽/高/色深/调色板数各 4B
+              let imageLength = readLength(), imageLength > 0, imageLength <= block.count - cursor else {
+            throw FlacPictureError.unavailable
+        }
+        guard imageLength <= maxCoverBytes else { throw FlacPictureError.oversized }
+        guard let image = take(imageLength), let mediaType = imageMime(for: image) else {
+            throw FlacPictureError.unavailable
+        }
+        guard storedCoverMimes.contains(mediaType) else { throw FlacPictureError.unsupported }
+        return (type, mediaType, image)
     }
 
     private static func durationMilliseconds(of url: URL) -> Int {

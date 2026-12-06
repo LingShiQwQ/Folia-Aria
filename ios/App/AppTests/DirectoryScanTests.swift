@@ -6,6 +6,233 @@ import Foundation
 import XCTest
 
 final class DirectoryScanTests: XCTestCase {
+    private let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8gIAAMEAQL+h/0iAAAAAElFTkSuQmCC")!
+
+    private func flacPicture(_ image: Data, type: Int = 3, description: String = "",
+                             declaredSize: Int? = nil, declaredMime: String = "image/png") -> Data {
+        func be32(_ value: Int) -> Data {
+            var n = UInt32(value).bigEndian
+            return withUnsafeBytes(of: &n) { Data($0) }
+        }
+        let mime = Data(declaredMime.utf8)
+        let detail = Data(description.utf8)
+        var picture = be32(type) + be32(mime.count) + mime
+        picture.append(be32(detail.count) + detail)
+        for value in [1, 1, 24, 0, declaredSize ?? image.count] {
+            picture.append(be32(value))
+        }
+        picture.append(image)
+        return picture
+    }
+
+    private func flacFile(comments: [String], before: [Data] = [], after: [Data] = []) -> Data {
+        func le32(_ value: Int) -> Data {
+            var n = UInt32(value).littleEndian
+            return withUnsafeBytes(of: &n) { Data($0) }
+        }
+        var vorbis = le32(0) + le32(comments.count)
+        for entry in comments {
+            let bytes = Data(entry.utf8)
+            vorbis.append(le32(bytes.count) + bytes)
+        }
+        var blocks: [(UInt8, Data)] = [(0, Data(repeating: 0, count: 34))]
+        blocks += before.map { (6, $0) }
+        blocks.append((4, vorbis))
+        blocks += after.map { (6, $0) }
+        var file = Data("fLaC".utf8)
+        for (index, (type, block)) in blocks.enumerated() {
+            let size = block.count
+            file.append(contentsOf: [type | (index == blocks.count - 1 ? 0x80 : 0),
+                                     UInt8((size >> 16) & 0xFF), UInt8((size >> 8) & 0xFF), UInt8(size & 0xFF)])
+            file.append(block)
+        }
+        return file
+    }
+
+    func testFlacCommentTags() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).flac")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let entries = [
+            "TITLE=真实标题", "ALBUM=专辑", "ARTIST=甲", "ARTIST=乙",
+            "LYRICS=[00:00.00]正文", "TRANSLATED-LYRICS=[00:00.00]译文",
+            "TRACKNUMBER=3/12", "DISCNUMBER=2",
+            "METADATA_BLOCK_PICTURE=\(flacPicture(png).base64EncodedString())",
+        ]
+        let file = flacFile(comments: entries)
+        try file.write(to: url)
+        let tags = try FoliaDirectoryScanner.audioTags(at: url)
+        XCTAssertEqual(tags["title"] as? String, "真实标题")
+        XCTAssertEqual(tags["album"] as? String, "专辑")
+        XCTAssertEqual(tags["artists"] as? [String], ["甲", "乙"])
+        XCTAssertEqual(tags["lyrics"] as? String, "[00:00.00]正文")
+        XCTAssertEqual(tags["translationLyrics"] as? String, "[00:00.00]译文")
+        XCTAssertEqual(tags["trackNumber"] as? Int, 3)
+        XCTAssertEqual(tags["discNumber"] as? Int, 2)
+        XCTAssertEqual(tags["coverMime"] as? String, "image/png")
+        XCTAssertEqual(tags["coverStatus"] as? String, "present")
+        XCTAssertEqual((tags["coverBase64"] as? String).flatMap { Data(base64Encoded: $0) }, png)
+        try Data(file.dropLast()).write(to: url)
+        XCTAssertThrowsError(try FoliaDirectoryScanner.audioTags(at: url))
+    }
+
+    func testFlacNativePicturesBeforeAndAfterComment() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).flac")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let front = flacPicture(png, description: "正面")
+        let back = flacPicture(Data([1, 2, 3]), type: 4)
+        let comments = ["TITLE=真实标题", "ARTIST=甲"]
+        for (before, after) in [([front], [back]), ([back], [front]), ([], [front])] {
+            try flacFile(comments: comments, before: before, after: after).write(to: url)
+            let tags = try FoliaDirectoryScanner.audioTags(at: url)
+            XCTAssertEqual(tags["title"] as? String, "真实标题")
+            XCTAssertEqual(tags["artists"] as? [String], ["甲"])
+            XCTAssertEqual(tags["coverStatus"] as? String, "present")
+            XCTAssertEqual((tags["coverBase64"] as? String).flatMap { Data(base64Encoded: $0) }, png)
+        }
+        try flacFile(comments: comments).write(to: url)
+        let tags = try FoliaDirectoryScanner.audioTags(at: url)
+        XCTAssertEqual(tags["title"] as? String, "真实标题")
+        XCTAssertEqual(tags["coverStatus"] as? String, "absent")
+    }
+
+    func testFlacMalformedPicturesKeepTextTags() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).flac")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let comments = ["TITLE=真实标题", "ARTIST=甲"]
+        let valid = flacPicture(png)
+        let malformed = flacPicture(png, description: "正面", declaredSize: png.count + 1)
+        let oversize = Data(repeating: 0, count: 9 * 1024 * 1024 + 1)
+        for (file, status) in [
+            (flacFile(comments: comments + ["METADATA_BLOCK_PICTURE="]), "unavailable"),
+            (flacFile(comments: comments + ["METADATA_BLOCK_PICTURE=\(malformed.base64EncodedString())"]), "unavailable"),
+            (flacFile(comments: comments, before: [Data(valid.prefix(12))]), "unavailable"),
+            (flacFile(comments: comments, before: [oversize]), "oversized"),
+            (Data(flacFile(comments: comments, after: [valid]).dropLast()), "unavailable"),
+        ] {
+            try file.write(to: url)
+            let tags = try FoliaDirectoryScanner.audioTags(at: url)
+            XCTAssertEqual(tags["title"] as? String, "真实标题")
+            XCTAssertEqual(tags["artists"] as? [String], ["甲"])
+            XCTAssertEqual(tags["coverStatus"] as? String, status)
+            XCTAssertNil(tags["coverBase64"])
+        }
+    }
+
+    func testFlacCorruptFrontCoverFallsBackToDecodableBackCover() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).flac")
+        defer { try? FileManager.default.removeItem(at: url) }
+        // The PNG headers, chunk lengths and CRCs are intact, but IDAT has an invalid zlib header.
+        let corruptPNG = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQAnGP4z8gIAAMEAQLcwQooAAAAAElFTkSuQmCC"))
+        let front = flacPicture(corruptPNG)
+        let back = flacPicture(png, type: 4, declaredMime: "image/jpeg")
+        let comments = ["TITLE=真实标题"]
+        for (before, after) in [([front], [back]), ([back], [front])] {
+            try flacFile(comments: comments, before: before, after: after).write(to: url)
+            let tags = try FoliaDirectoryScanner.audioTags(at: url)
+            XCTAssertEqual(tags["coverStatus"] as? String, "present")
+            XCTAssertEqual(tags["coverMime"] as? String, "image/png")
+            XCTAssertEqual((tags["coverBase64"] as? String).flatMap { Data(base64Encoded: $0) }, png)
+        }
+        try flacFile(comments: comments, after: [front]).write(to: url)
+        let tags = try FoliaDirectoryScanner.audioTags(at: url)
+        XCTAssertEqual(tags["title"] as? String, "真实标题")
+        XCTAssertEqual(tags["coverStatus"] as? String, "unavailable")
+        XCTAssertNil(tags["coverBase64"])
+    }
+
+    private func id3Tags(lyrics: [(String, String)]) throws -> [String: Any] {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mp3")
+        defer { try? FileManager.default.removeItem(at: url) }
+        func be32(_ value: Int) -> Data {
+            var n = UInt32(value).bigEndian
+            return withUnsafeBytes(of: &n) { Data($0) }
+        }
+        func synchsafe(_ value: Int) -> Data {
+            Data([21, 14, 7, 0].map { UInt8((value >> $0) & 0x7F) })
+        }
+        XCTAssertEqual(synchsafe(128), Data([0, 0, 1, 0]))
+        func utf16le(_ text: String) -> Data {
+            var data = Data()
+            for unit in text.utf16 {
+                data.append(UInt8(unit & 0xFF))
+                data.append(UInt8(unit >> 8))
+            }
+            return data
+        }
+        // ID3v2.3 帧：帧 ID(4B) + 长度(4B 大端，非 synchsafe) + 标志(2B) + 内容。
+        func textFrame(_ id: String, encoding: UInt8, text: String) -> Data {
+            var body = Data([encoding])
+            if encoding == 0x01 { body.append(contentsOf: [0xFF, 0xFE]) }
+            body.append(encoding == 0x01 ? utf16le(text) : Data(text.utf8))
+            return Data(id.utf8) + be32(body.count) + Data([0, 0]) + body
+        }
+        func usltFrame(language: String, encoding: UInt8, text: String) -> Data {
+            var body = Data([encoding])
+            body.append(Data(language.utf8))
+            body.append(encoding == 0x01 ? Data([0xFF, 0xFE, 0x00, 0x00]) : Data([0x00]))
+            if encoding == 0x01 { body.append(contentsOf: [0xFF, 0xFE]) }
+            body.append(encoding == 0x01 ? utf16le(text) : Data(text.utf8))
+            return Data("USLT".utf8) + be32(body.count) + Data([0, 0]) + body
+        }
+        var apicBody = Data([0x00])
+        apicBody.append(Data("image/png".utf8))
+        apicBody.append(0x00)
+        apicBody.append(0x03)
+        apicBody.append(0x00)
+        apicBody.append(png)
+        var frames = Data()
+        frames.append(textFrame("TIT2", encoding: 0x01, text: "真实标题"))
+        frames.append(textFrame("TALB", encoding: 0x01, text: "专辑"))
+        frames.append(textFrame("TPE1", encoding: 0x01, text: "甲"))
+        frames.append(textFrame("TRCK", encoding: 0x00, text: "3/12"))
+        frames.append(textFrame("TPOS", encoding: 0x00, text: "2"))
+        for (language, text) in lyrics {
+            frames.append(usltFrame(language: language, encoding: language == "eng" ? 0x00 : 0x01, text: text))
+        }
+        frames.append(Data("APIC".utf8) + be32(apicBody.count) + Data([0, 0]) + apicBody)
+        var file = Data("ID3".utf8)
+        file.append(contentsOf: [0x03, 0x00, 0x00])
+        file.append(synchsafe(frames.count))
+        file.append(frames)
+        // 静音 MPEG-1 Layer III 帧（128kbps/44.1kHz，帧长 417B）。
+        let frame = Data([0xFF, 0xFB, 0x90, 0x00]) + Data(repeating: 0, count: 413)
+        for _ in 0..<12 { file.append(frame) }
+        try file.write(to: url)
+        return try FoliaDirectoryScanner.audioTags(at: url)
+    }
+
+    func testId3Mp3Tags() throws {
+        let tags = try id3Tags(lyrics: [("eng", "[00:05.00]original line"), ("chi", "你好世界")])
+        XCTAssertEqual(tags["title"] as? String, "真实标题")
+        XCTAssertEqual(tags["album"] as? String, "专辑")
+        XCTAssertEqual(tags["artists"] as? [String], ["甲"])
+        XCTAssertEqual(tags["trackNumber"] as? Int, 3)
+        XCTAssertEqual(tags["discNumber"] as? Int, 2)
+        XCTAssertEqual(tags["coverMime"] as? String, "image/png")
+        XCTAssertEqual(tags["coverBase64"] as? String, png.base64EncodedString())
+        XCTAssertEqual(tags["lyrics"] as? String, "[00:05.00]original line")
+        XCTAssertEqual(tags["translationLyrics"] as? String, "你好世界")
+        let language = tags["lyricsLanguage"] as? String
+        XCTAssertTrue(["en", "eng"].contains(language ?? ""), "AVFoundation language: \(language ?? "<nil>")")
+        XCTAssertEqual(tags["lyricsHasTimeline"] as? Bool, true)
+    }
+
+    func testId3LyricsWithTimedTranslation() throws {
+        let tags = try id3Tags(lyrics: [("chi", "[00:05.00]译文"), ("eng", "original line")])
+        XCTAssertEqual(tags["lyrics"] as? String, "original line")
+        XCTAssertEqual(tags["translationLyrics"] as? String, "[00:05.00]译文")
+        XCTAssertEqual(tags["lyricsHasTimeline"] as? Bool, false)
+    }
+
+    func testId3SingleLanguageAndDuplicateLyrics() throws {
+        let chinese = try id3Tags(lyrics: [("chi", "[00:05.00]正文")])
+        XCTAssertEqual(chinese["lyrics"] as? String, "[00:05.00]正文")
+        XCTAssertNil(chinese["translationLyrics"])
+        let duplicate = try id3Tags(lyrics: [("eng", "1234"), ("chi", "1234")])
+        XCTAssertEqual(duplicate["lyrics"] as? String, "1234")
+        XCTAssertNil(duplicate["translationLyrics"])
+    }
+
     /// 造一棵小目录树：两首带歌词/无歌词的音频、一个非音频文件、一个隐藏目录、一个符号链接。
     private func makeTree() throws -> (root: URL, library: URL) {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("folia-scan-\(UUID().uuidString)")

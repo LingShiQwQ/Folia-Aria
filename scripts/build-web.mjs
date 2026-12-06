@@ -136,6 +136,8 @@ fs.copyFileSync(path.join(REPO, 'overlay', 'iosTopControls.css'), path.join(REF,
 fs.copyFileSync(path.join(REPO, 'overlay', 'iosAudioBridge.ts'), path.join(REF, 'src', 'services', 'iosAudioBridge.ts'));
 fs.copyFileSync(path.join(REPO, 'overlay', 'rangeSeek.ts'), path.join(REF, 'src', 'services', 'rangeSeek.ts'));
 fs.copyFileSync(path.join(REPO, 'overlay', 'seekTrace.ts'), path.join(REF, 'src', 'services', 'seekTrace.ts'));
+fs.copyFileSync(path.join(REPO, 'overlay', 'iosTagMerge.ts'), path.join(REF, 'src', 'services', 'iosTagMerge.ts'));
+fs.copyFileSync(path.join(REPO, 'overlay', 'iosLibraryPersistence.ts'), path.join(REF, 'src', 'services', 'iosLibraryPersistence.ts'));
 for (const name of ['iosNativePlayback.ts', 'nativePlaybackClock.ts', 'iosQueueItems.ts']) {
     fs.copyFileSync(path.join(REPO, 'overlay', name), path.join(REF, 'src', 'services', name));
 }
@@ -180,6 +182,7 @@ const TYPES_EDITS = [
         addition: [
             '  // folia-ios-native:begin iOS 沙盒引用（不是 URL：URL 不跨启动稳定）',
             '  nativeAudioRef?: string; // Documents/FoliaLibrary 里的音频文件名',
+            '  nativeTagRevision?: string;',
             '  nativeLyricRef?: string; // 同一目录里的歌词文件名',
             '  nativeRootName?: string; // 整目录导入时的根目录显示名',
             '  nativeRelativePath?: string; // 相对根目录的路径（曲目身份的另一半，队列引用靠它稳定）',
@@ -194,9 +197,10 @@ const SERVICE_EDITS = [
         position: 'after',
         addition: [
             '// folia-ios-native:begin iOS 本地导入依赖',
-            "import { isIosNativeRuntime, pickNativeAudio, pickNativeFolder, hasNativeFolderPicker, importNativeFixture, buildNativeSong, nativeLyricText, nativeAudioUrlForRef, nativeFileForRef, removeNativeTrack, noteNativeStep, traceIosLifecycle, type IosFolderImportOutcome } from './iosLocalMusic';",
-            "import { putLocalSongs, readLocalSong, readLocalSongs } from './repositories/localSongRepository';",
-            "import { appDatabase } from './appDatabase';",
+            "import { isIosNativeRuntime, pickNativeAudio, pickNativeFolder, hasNativeFolderPicker, importNativeFixture, listNativeLibrary, buildNativeSong, refreshNativeTags, nativeLyricText, nativeAudioUrlForRef, nativeFileForRef, removeNativeTrack, noteNativeStep, traceIosLifecycle, type IosFolderImportOutcome } from './iosLocalMusic';",
+            "import { readLocalSong, readLocalSongs } from './repositories/localSongRepository';",
+            "import { mergeIosNativeSong, type NativeCoverUpdate } from './iosTagMerge';",
+            "import { saveIosImportRows, type IosImportRow } from './iosLibraryPersistence';",
             '// folia-ios-native:end',
         ],
     },
@@ -205,38 +209,59 @@ const SERVICE_EDITS = [
         position: 'before',
         addition: [
             '// folia-ios-native:begin iOS 导入与取回（整目录扫描 / 多选文件 + 沙盒副本 + Blob URL 喂 <audio>）',
-            'async function rescanIosFolder(folder: string): Promise<LocalSong[]> {',
+            'function describeIosWriteFailure(count: number, error: unknown): string {',
+            '    return `已写入 ${count} 首，其余曲目因批次保存失败未完成，请重试（${String(error)}）`;',
+            '}',
+            'async function rescanIosFolder(folder: string, report?: (message: string, failed: boolean) => void): Promise<LocalSong[]> {',
             '    const songs = await readLocalSongs();',
             '    const ids = new Set(songs.filter(song => song.folderName === folder && song.nativeAudioRef?.startsWith("shared/")).map(song => song.nativeAudioRef!.split("/")[1]));',
             '    const updated: LocalSong[] = [];',
-            '    for (const id of ids) updated.push(...await importIosNativeLibrary("picker", undefined, id));',
-            '    return updated;',
-            '}',
-            '/** 目录重扫时把技术字段并回已有记录，保留用户手工改过的标题与歌词选择。 */',
-            'function mergeIosNativeSong(prior: LocalSong, fresh: LocalSong): LocalSong {',
-            '    const merged: LocalSong = { ...prior };',
-            '    merged.filePath = fresh.filePath;',
-            '    merged.mimeType = fresh.mimeType;',
-            '    merged.fileSize = fresh.fileSize;',
-            '    merged.duration = fresh.duration;',
-            '    merged.fileLastModified = fresh.fileLastModified;',
-            '    merged.nativeAudioRef = fresh.nativeAudioRef;',
-            '    merged.nativeLyricRef = fresh.nativeLyricRef;',
-            '    merged.nativeRootName = fresh.nativeRootName;',
-            '    merged.nativeRelativePath = fresh.nativeRelativePath;',
-            '    merged.folderName = fresh.folderName;',
-            '    if (!prior.hasManualLyricSelection) {',
-            '        merged.hasLocalLyrics = fresh.hasLocalLyrics;',
-            '        merged.localLyricsContent = fresh.localLyricsContent;',
-            '        merged.localLyricsOrigin = fresh.localLyricsOrigin;',
+            '    const failures: string[] = [];',
+            '    for (const id of ids) {',
+            '        try {',
+            '            updated.push(...await importIosNativeLibraryContents("picker", (message, failed) => {',
+            '                if (failed) failures.push(message);',
+            '                else report?.(message, false);',
+            '            }, id));',
+            '        } catch (error) { failures.push(folder + " (" + id + ") " + String(error)); }',
             '    }',
-            '    return merged;',
+            '    const flat = songs.filter(row => row.folderName === folder && row.nativeAudioRef && !row.nativeAudioRef.startsWith("shared/"));',
+            '    if (flat.length > 0) {',
+            '        const files = await listNativeLibrary().catch(error => {',
+            '            failures.push("读取曲库文件状态失败 " + String(error));',
+            '            return [];',
+            '        });',
+            '        const byRef = new Map(files.map(file => [file.ref, file]));',
+            '        async function* rows(): AsyncGenerator<IosImportRow> {',
+            '            for (const prior of flat) {',
+            '                const file = prior.nativeAudioRef ? byRef.get(prior.nativeAudioRef) : undefined;',
+            '                const song = file ? { ...prior, fileSize: file.size, fileLastModified: file.modifiedAt * 1000 } : { ...prior };',
+            '                try {',
+            '                    const cover = await refreshNativeTags(song, extractMetadataFromFilename(song.fileName));',
+            '                    if (cover !== undefined) yield { song, prior, cover, shared: false };',
+            '                } catch (error) { failures.push("读取标签失败 " + song.fileName + " " + String(error)); }',
+            '            }',
+            '        }',
+            '        const { songs: committed, failure } = await saveIosImportRows(rows());',
+            '        updated.push(...committed);',
+            '        if (failure) failures.push(describeIosWriteFailure(committed.length, failure.error));',
+            '    }',
+            '    if (updated.length > 0) notifyLocalMusicUpdated();',
+            '    if (failures.length) {',
+            '        const text = "重扫遇到 " + failures.length + " 项错误：" + failures[0];',
+            '        if (report) report(text, true);',
+            '        else setStatusMessage({ type: "error", text });',
+            '    }',
+            '    return updated;',
             '}',
             '/**',
             ' * 把原生侧选中的曲目写成 LocalSong 并存库。',
             ' * 容器里有 pickFolder 时走整目录扫描（递归 + 同目录配对歌词 + 稳定 id），否则退回多选文件选择器。',
             ' */',
             'export async function importIosNativeLibrary(source: \'picker\' | \'fixture\' = \'picker\', report?: (message: string, failed: boolean) => void, sourceID?: string, onOutcome?: (result: IosFolderImportOutcome) => void): Promise<LocalSong[]> {',
+            '    return runLocalFolderMutation(() => importIosNativeLibraryContents(source, report, sourceID, onOutcome, true));',
+            '}',
+            'async function importIosNativeLibraryContents(source: "picker" | "fixture", report?: (message: string, failed: boolean) => void, sourceID?: string, onOutcome?: (result: IosFolderImportOutcome) => void, notify = false): Promise<LocalSong[]> {',
             '    const folderMode = source !== \'fixture\' && hasNativeFolderPicker();',
             '    const result = source === \'fixture\' ? await importNativeFixture() : folderMode ? await pickNativeFolder(sourceID) : await pickNativeAudio();',
             '    if (result.cancelled) {',
@@ -254,52 +279,62 @@ const SERVICE_EDITS = [
             '    const existing = await readLocalSongs();',
             '    const byId = new Map(existing.map((song) => [song.id, song] as const));',
             '    const knownRefs = new Set(existing.map((song) => song.nativeAudioRef).filter(Boolean));',
-            '    const added: LocalSong[] = [];',
-            '    const updated: LocalSong[] = [];',
-            '    for (const track of result.tracks) {',
-            '        // 文件选择器路径没有相对路径，副本名相同就跳过；目录扫描的 id 由根目录+相对路径决定，必须走更新分支。',
-            '        const prior = track.relativePath ? byId.get(track.id) : undefined;',
-            '        if (!track.relativePath && knownRefs.has(track.ref)) {',
-            '            noteNativeStep(`${source}:跳过已导入的 ${track.fileName}`);',
-            '            continue;',
-            '        }',
-            '        const fresh = buildNativeSong(track, extractMetadataFromFilename(track.fileName));',
-            '        if (track.lyricRef) {',
-            '            try {',
-            '                const lyric = await nativeLyricText(track.lyricRef);',
-            '                if (lyric) {',
-            '                    fresh.hasLocalLyrics = true;',
-            '                    fresh.localLyricsContent = lyric;',
-            '                    fresh.localLyricsOrigin = \'sidecar\';',
-            '                    noteNativeStep(`${source}:歌词 ${track.relativePath || track.fileName} ${lyric.length} 字符`);',
-            '                }',
-            '            } catch (error) {',
-            '                result.failures.push({ file: track.relativePath || track.fileName, error: `读取歌词失败：${String(error)}` });',
-            '                fresh.nativeLyricRef = prior?.nativeLyricRef ?? fresh.nativeLyricRef;',
-            '                fresh.hasLocalLyrics = prior?.hasLocalLyrics ?? false;',
-            '                fresh.localLyricsContent = prior?.localLyricsContent;',
-            '                fresh.localLyricsOrigin = prior?.localLyricsOrigin;',
+            '    async function* rows(): AsyncGenerator<IosImportRow> {',
+            '        for (const track of result.tracks) {',
+            '            // 文件选择器路径没有相对路径，副本名相同就跳过；目录扫描的 id 由根目录+相对路径决定，必须走更新分支。',
+            '            const prior = track.relativePath ? byId.get(track.id) : undefined;',
+            '            if (!track.relativePath && knownRefs.has(track.ref)) {',
+            '                noteNativeStep(`${source}:跳过已导入的 ${track.fileName}`);',
+            '                continue;',
             '            }',
+            '            const fallback = extractMetadataFromFilename(track.fileName);',
+            '            const fresh = buildNativeSong(track, fallback);',
+            '            if (track.lyricRef) {',
+            '                try {',
+            '                    const lyric = await nativeLyricText(track.lyricRef);',
+            '                    if (lyric) {',
+            '                        fresh.hasLocalLyrics = true;',
+            '                        fresh.localLyricsContent = lyric;',
+            '                        fresh.localLyricsOrigin = \'sidecar\';',
+            '                        noteNativeStep(`${source}:歌词 ${track.relativePath || track.fileName} ${lyric.length} 字符`);',
+            '                    }',
+            '                } catch (error) {',
+            '                    result.failures.push({ file: track.relativePath || track.fileName, error: `读取歌词失败：${String(error)}` });',
+            '                    fresh.nativeLyricRef = prior?.nativeLyricRef ?? fresh.nativeLyricRef;',
+            '                    fresh.hasLocalLyrics = prior?.hasLocalLyrics ?? false;',
+            '                    fresh.localLyricsContent = prior?.localLyricsContent;',
+            '                    fresh.localLyricsOrigin = prior?.localLyricsOrigin;',
+            '                }',
+            '            }',
+            '            const song = prior ? mergeIosNativeSong(prior, fresh) : fresh;',
+            '            let cover: NativeCoverUpdate | undefined;',
+            '            if (!track.tagsDeferred) {',
+            '                try { cover = await refreshNativeTags(song, fallback); }',
+            '                catch (error) { result.failures.push({ file: track.fileName, error: "读取标签失败：" + String(error) }); }',
+            '            }',
+            '            if (!track.relativePath) knownRefs.add(track.ref);',
+            '            yield { song, prior, cover, shared: Boolean(track.relativePath) };',
             '        }',
-            '        if (prior) updated.push(mergeIosNativeSong(prior, fresh));',
-            '        else added.push(fresh);',
             '    }',
-            '    const changed = [...added, ...updated];',
-            '    if (changed.length > 0) {',
-            '        await appDatabase.transaction("rw", appDatabase.local_music, () => putLocalSongs(changed));',
-            '    }',
-            '    const snapshot = onOutcome ? readLocalSongs() : undefined;',
+            '    const { songs: changed, added, failure } = await saveIosImportRows(rows());',
+            '    const updated = changed.length - added;',
+            '    if (failure && changed.length === 0) onOutcome?.({ kind: "failed" });',
+            '    const snapshot = onOutcome && (!failure || changed.length > 0) ? readLocalSongs() : undefined;',
             '    if (snapshot) onOutcome?.({ kind: "imported", snapshot });',
-            '    if (changed.length > 0) notifyLocalMusicUpdated(snapshot);',
-            '    traceIosLifecycle(`folder:index-finish added=${added.length} updated=${updated.length} failures=${result.failures.length}`);',
-            '    noteNativeStep(`${source}:入库 新增 ${added.length} 首 / 更新 ${updated.length} 首`);',
+            '    if (notify && changed.length > 0) notifyLocalMusicUpdated(snapshot);',
+            '    traceIosLifecycle(`folder:index-finish added=${added} updated=${updated} failures=${result.failures.length}`);',
+            '    noteNativeStep(`${source}:入库 新增 ${added} 首 / 更新 ${updated} 首`);',
             '    const parts: string[] = [];',
-            '    if (added.length) parts.push(`新增 ${added.length} 首`);',
-            '    if (updated.length) parts.push(`更新 ${updated.length} 首`);',
+            '    if (failure) parts.push(describeIosWriteFailure(changed.length, failure.error));',
+            '    else {',
+            '        if (added) parts.push(`新增 ${added} 首`);',
+            '        if (updated) parts.push(`更新 ${updated} 首`);',
+            '    }',
             '    if (!parts.length) parts.push("曲库没有变化");',
             '    if (\'truncated\' in result && result.truncated) parts.push("音频超过单次上限，只导入了一部分");',
             '    if (result.failures.length) parts.push(`${result.failures.length} 个文件失败：${result.failures[0].file} ${result.failures[0].error}`);',
-            '    report?.(parts.join("；"), result.failures.length > 0);',
+            '    if (report) report(parts.join("；"), Boolean(failure) || result.failures.length > 0);',
+            '    else if (failure) setStatusMessage({ type: "error", text: parts.join("；") });',
             '    return changed;',
             '}',
             '',
@@ -322,7 +357,7 @@ const SERVICE_EDITS = [
         addition: [
             '    // folia-ios-native:begin iOS 没有 File System Access API，直接走系统文件选择器',
             '    if (isIosNativeRuntime()) {',
-            '        return runLocalFolderMutation(() => expectedRootName ? rescanIosFolder(expectedRootName) : importIosNativeLibrary(\'picker\', report, undefined, onIosOutcome));',
+            '        return expectedRootName ? runLocalFolderMutation(() => rescanIosFolder(expectedRootName, report)) : importIosNativeLibrary(\'picker\', report, undefined, onIosOutcome);',
             '    }',
             '    // folia-ios-native:end',
         ],
@@ -465,6 +500,59 @@ function replaceMobileAnchor(file, before, after, count = 1) {
     if (source.split(before).length !== count + 1) throw new Error(`补丁锚点数量有误: ${file}: ${before}`);
     fs.writeFileSync(target, source.replaceAll(before, () => after));
 }
+const coverBinaryStore = 'src/services/localCoverBinaryStore.ts';
+replaceMobileAnchor('src/types/localCover.ts', "export type LocalCoverAssetBackend = 'electron' | 'opfs';",
+    "export type LocalCoverAssetBackend = 'electron' | 'opfs' | 'ios';");
+replaceMobileAnchor(coverBinaryStore, "import { isBlob } from '../utils/blobGuards';",
+    "import { isBlob } from '../utils/blobGuards';\nimport { accessNativeCoverAsset, hasNativeCoverStorage, writeNativeCoverAsset } from './iosLocalMusic';");
+replaceMobileAnchor(coverBinaryStore, '  if (hasElectronBridge()) return false;',
+    '  if (hasElectronBridge() || hasNativeCoverStorage()) return false;');
+replaceMobileAnchor(coverBinaryStore, '  hasElectronBridge() || isLocalCoverWebRuntimeSupported()',
+    '  hasNativeCoverStorage() || hasElectronBridge() || isLocalCoverWebRuntimeSupported()');
+replaceMobileAnchor(coverBinaryStore, '  if (hasElectronBridge()) return window.electron!.hasLocalCoverAsset(assetId);',
+    "  if (hasNativeCoverStorage()) return (await accessNativeCoverAsset({ action: 'has', assetId })).exists === true;\n  if (hasElectronBridge()) return window.electron!.hasLocalCoverAsset(assetId);");
+replaceMobileAnchor(coverBinaryStore,
+    '  if (hasElectronBridge()) {\n    await window.electron!.saveLocalCoverAsset',
+    `  if (hasNativeCoverStorage()) {
+    const size = await writeNativeCoverAsset(assetId, value as Blob, mimeType);
+    return { backend: 'ios', size, mimeType };
+  }
+  if (hasElectronBridge()) {
+    await window.electron!.saveLocalCoverAsset`);
+replaceMobileAnchor(coverBinaryStore,
+    '  if (hasElectronBridge()) {\n    await window.electron!.removeLocalCoverAsset',
+    `  if (hasNativeCoverStorage()) {
+    await accessNativeCoverAsset({ action: 'remove', assetId });
+    return;
+  }
+  if (hasElectronBridge()) {
+    await window.electron!.removeLocalCoverAsset`);
+replaceMobileAnchor(coverBinaryStore,
+    '  if (hasElectronBridge()) {\n    await window.electron!.clearLocalCoverAssets',
+    `  if (hasNativeCoverStorage()) {
+    await accessNativeCoverAsset({ action: 'clear' });
+    return;
+  }
+  if (hasElectronBridge()) {
+    await window.electron!.clearLocalCoverAssets`);
+const coverAssetUrl = 'src/services/localCoverAssetUrl.ts';
+replaceMobileAnchor(coverAssetUrl, "import { getSizedCoverUrl } from '../utils/coverUrl';",
+    "import { getSizedCoverUrl } from '../utils/coverUrl';\nimport { hasNativeCoverStorage } from './iosLocalMusic';");
+replaceMobileAnchor(coverAssetUrl, '  let url: string;',
+    "  if (hasNativeCoverStorage()) return `folia-cover://asset/${encodeURIComponent(assetId)}`;\n  let url: string;");
+replaceMobileAnchor('src/services/localCoverAssetService.ts',
+    `  const records = await appDatabase.local_cover_assets.bulkGet(assetIds);
+  const available = new Set<string>();
+
+  await persistAssetsWithConcurrency(assetIds, records, available);`,
+    `  const available = new Set<string>();
+  try {
+    const records = await appDatabase.local_cover_assets.bulkGet(assetIds);
+    await persistAssetsWithConcurrency(assetIds, records, available);
+  } finally {
+    // Release staged payloads even when descriptor lookup fails before the writers start.
+    for (const assetId of assetIds) pendingPayloads.delete(assetId);
+  }`);
 const catalog = 'src/services/localLibraryCatalogService.ts';
 replaceMobileAnchor(catalog, "import type { LocalSong } from '../types';",
     "import type { LocalSong } from '../types';\nimport { exportIosMatch } from './iosLocalMusic';");

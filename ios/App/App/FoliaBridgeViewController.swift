@@ -11,6 +11,12 @@ import WebKit
 public class FoliaBridgeViewController: CAPBridgeViewController {
     private var navigationTrace: FoliaNavigationTrace?
 
+    override open func webViewConfiguration(for instanceConfiguration: InstanceConfiguration) -> WKWebViewConfiguration {
+        let configuration = super.webViewConfiguration(for: instanceConfiguration)
+        configuration.setURLSchemeHandler(FoliaCoverSchemeHandler(), forURLScheme: "folia-cover")
+        return configuration
+    }
+
     override open func capacitorDidLoad() {
         super.capacitorDidLoad()
         bridge?.registerPluginInstance(FoliaLocalPlugin())
@@ -26,6 +32,37 @@ public class FoliaBridgeViewController: CAPBridgeViewController {
         super.didReceiveMemoryWarning()
         NSLog("[folia-lifecycle] memory:warning pid=%d", ProcessInfo.processInfo.processIdentifier)
     }
+}
+
+private final class FoliaCoverSchemeHandler: NSObject, WKURLSchemeHandler {
+    func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
+        guard let url = task.request.url, url.host == "asset",
+              task.request.httpMethod == "GET" || task.request.httpMethod == "HEAD",
+              let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath,
+              let assetId = String(path.dropFirst()).removingPercentEncoding,
+              let digest = FoliaCoverStore.digest(assetId) else {
+            task.didFailWithError(URLError(.unsupportedURL))
+            return
+        }
+        do {
+            guard let asset = try FoliaCoverStore.asset(digest) else { throw URLError(.fileDoesNotExist) }
+            let data = try Data(contentsOf: asset.url, options: .mappedIfSafe)
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [
+                "Content-Type": asset.mime,
+                "Content-Length": String(data.count),
+                "Access-Control-Allow-Origin": "*",
+                "Content-Security-Policy": "sandbox; frame-ancestors 'none'",
+            ])
+            guard let response else { throw URLError(.badServerResponse) }
+            task.didReceive(response)
+            if task.request.httpMethod == "GET" { task.didReceive(data) }
+            task.didFinish()
+        } catch {
+            task.didFailWithError(error)
+        }
+    }
+
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
 }
 
 /// Keep Capacitor's navigation policies and recovery while capturing Release logs.

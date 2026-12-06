@@ -14,6 +14,8 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "pickFolder", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "trace", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readFile", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "readTags", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "coverAsset", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "searchMatchMetadata", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "writeMatch", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "listLibrary", returnType: CAPPluginReturnPromise),
@@ -22,6 +24,7 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
     ]
 
     private static let scanQueue = DispatchQueue(label: "FoliaLocal.directoryScan", qos: .userInitiated)
+    private static let coverQueue = DispatchQueue(label: "FoliaLocal.coverAsset", qos: .utility)
     private static let matchSession = URLSession(configuration: .ephemeral)
     static let libraryDirName = "FoliaLibrary"
 
@@ -141,6 +144,57 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     /// 读取沙盒里的曲目资源，base64 返回。ref 只允许曲库目录内的文件名。
+    @objc func readTags(_ call: CAPPluginCall) {
+        guard let ref = call.getString("ref") else { call.reject("缺少音频引用"); return }
+        Self.scanQueue.async {
+            do {
+                let access = try FoliaLibraryStore.openAudio(ref: ref)
+                let tags = try withExtendedLifetime(access) {
+                    try FoliaDirectoryScanner.coordinateRead(at: access.url) { url in
+                        try FoliaDirectoryScanner.audioTags(at: url)
+                    }
+                }
+                call.resolve(tags)
+            } catch {
+                call.reject("无法读取音频标签：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    @objc func coverAsset(_ call: CAPPluginCall) {
+        Self.coverQueue.async {
+            do {
+                let action = call.getString("action")
+                if action == "clear" {
+                    try FoliaCoverStore.removeIfPresent(FoliaCoverStore.directory())
+                    call.resolve()
+                    return
+                }
+                guard let assetId = call.getString("assetId"), let digest = FoliaCoverStore.digest(assetId) else {
+                    call.reject("封面引用不合法")
+                    return
+                }
+                switch action {
+                case "has":
+                    let exists = try FoliaCoverStore.asset(digest) != nil
+                    call.resolve(["exists": exists])
+                case "write":
+                    let size = try FoliaCoverStore.write(digest, mime: call.getString("mime"), base64: call.getString("data"))
+                    call.resolve(["size": size])
+                case "remove":
+                    if let asset = try FoliaCoverStore.asset(digest) {
+                        try FoliaCoverStore.removeIfPresent(asset.url)
+                    }
+                    call.resolve()
+                default:
+                    call.reject("未知封面操作")
+                }
+            } catch {
+                call.reject("封面存储操作失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
     @objc func readFile(_ call: CAPPluginCall) {
         guard let ref = call.getString("ref") else {
             call.reject("缺少 ref")
@@ -373,6 +427,60 @@ final class FoliaPickerDelegate: NSObject, UIDocumentPickerDelegate {
 enum FoliaImportResult {
     case ok([String: Any])
     case failed(String)
+}
+
+enum FoliaCoverStore {
+    private static let maxBytes = 8 * 1024 * 1024
+    private static let formats = [
+        "image/avif": "avif", "image/bmp": "bmp", "image/gif": "gif",
+        "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp",
+    ]
+
+    static func directory() throws -> URL {
+        try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                    appropriateFor: nil, create: false)
+            .appendingPathComponent("FoliaCoverAssets", isDirectory: true)
+    }
+
+    static func digest(_ assetId: String) -> String? {
+        guard assetId.utf8.count == 71, assetId.hasPrefix("sha256:") else { return nil }
+        let hex = assetId.dropFirst(7)
+        guard hex.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        return String(hex)
+    }
+
+    static func asset(_ digest: String) throws -> (url: URL, mime: String)? {
+        let dir = try directory()
+        for (mime, ext) in formats {
+            let url = dir.appendingPathComponent(digest).appendingPathExtension(ext)
+            if FileManager.default.fileExists(atPath: url.path) { return (url, mime) }
+        }
+        return nil
+    }
+
+    static func write(_ digest: String, mime: String?, base64: String?) throws -> Int {
+        guard let mime, let ext = formats[mime], let base64,
+              base64.utf8.count <= ((maxBytes + 2) / 3) * 4,
+              let data = Data(base64Encoded: base64), !data.isEmpty, data.count <= maxBytes else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let dir = try directory()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(digest).appendingPathExtension(ext)
+        // The digest identifies the bytes, so an existing asset can retain its original MIME.
+        if try asset(digest) == nil {
+            try data.write(to: url, options: .atomic)
+        }
+        return data.count
+    }
+
+    static func removeIfPresent(_ url: URL) throws {
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            return
+        }
+    }
 }
 
 enum FoliaLibraryStore {

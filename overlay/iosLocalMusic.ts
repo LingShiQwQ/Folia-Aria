@@ -4,6 +4,11 @@
 // 共享目录记录只保存来源标识和相对路径，播放时读取原文件。旧库的平面 ref 仍可读取。
 import type { LocalSong, SongResult } from '../types';
 import { serializeEnhancedLrc } from '../utils/lyrics/enhancedLrcSerializer';
+import { decodeLyricFileBytes } from '../utils/lyrics/lyricFileDecoding';
+import { buildImportedMetadataSnapshot } from '../utils/localSongMetadata';
+import { applyNativeTagsToSong, nativeTagRevisionFor, type NativeCoverUpdate, type NativeTagPayload } from './iosTagMerge';
+
+export const MAX_NATIVE_COVER_BYTES = 8 * 1024 * 1024;
 
 export interface FoliaNativeTrack {
     id: string;
@@ -22,6 +27,7 @@ export interface FoliaNativeTrack {
     sourceSize?: number;
     sourceModifiedAt?: number;
     lyricSize?: number;
+    tagsDeferred?: boolean;
 }
 
 export interface FoliaPickResult {
@@ -59,12 +65,19 @@ interface FoliaLocalPlugin {
     pickFolder?: (options?: { sourceID?: string }) => Promise<FoliaFolderResult>;
     trace?: (options: { line: string }) => Promise<void>;
     readFile?: (options: { ref: string }) => Promise<{ ref: string; data: string; size: number }>;
+    readTags?: (options: { ref: string }) => Promise<NativeTagPayload>;
+    coverAsset?: (options: NativeCoverRequest) => Promise<{ exists?: boolean; size?: number }>;
     searchMatchMetadata?: (options: { query: string; limit: number }) => Promise<{ tracks: DeezerTrack[] }>;
     writeMatch?: (options: { id: string; fileName: string; part: MatchPart; metadata?: string; lyrics?: string; cover?: string; ext?: string; removeCover?: boolean }) => Promise<void>;
     listLibrary?: () => Promise<{ files: FoliaLibraryFile[] }>;
     importFixture?: (options?: { audioName?: string; lyricName?: string }) => Promise<FoliaPickResult>;
     removeTrack?: (options: { ref: string }) => Promise<{ removed: boolean; ref: string }>;
 }
+
+type NativeCoverRequest =
+    | { action: 'clear' }
+    | { action: 'has' | 'remove'; assetId: string }
+    | { action: 'write'; assetId: string; mime: string; data: string };
 
 const LOG_PREFIX = '[folia-ios-local]';
 const LOG_LIMIT = 60;
@@ -79,6 +92,29 @@ function nativePlugin(): FoliaLocalPlugin | null {
 /** 只在真的注入过原生插件时成立；Windows 浏览器验证时由测试代码注入同名假插件。 */
 export function isIosNativeRuntime(): boolean {
     return nativePlugin() !== null;
+}
+
+export function hasNativeCoverStorage(): boolean {
+    return typeof nativePlugin()?.coverAsset === 'function';
+}
+
+export function accessNativeCoverAsset(request: NativeCoverRequest): Promise<{ exists?: boolean; size?: number }> {
+    const plugin = nativePlugin();
+    if (!plugin?.coverAsset) return Promise.reject(new Error('iOS cover storage is unavailable'));
+    return plugin.coverAsset(request);
+}
+
+export async function writeNativeCoverAsset(assetId: string, cover: Blob, mime: string): Promise<number> {
+    if (cover.size > MAX_NATIVE_COVER_BYTES) throw new Error('iOS cover exceeds the storage limit');
+    const data = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(',', 2)[1]);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(cover);
+    });
+    const saved = await accessNativeCoverAsset({ action: 'write', assetId, mime, data });
+    if (saved.size !== cover.size) throw new Error('iOS cover write returned an unexpected size');
+    return saved.size;
 }
 
 interface DeezerTrack {
@@ -248,9 +284,8 @@ export async function nativeBytesForRef(ref: string): Promise<ArrayBuffer | null
 export async function nativeLyricText(ref: string): Promise<string | null> {
     const buffer = await nativeBytesForRef(ref);
     if (!buffer) return null;
-    const text = new TextDecoder('utf-8').decode(new Uint8Array(buffer)).replace(/^\uFEFF/, '');
-    if (!text.trim()) return null;
-    return text.replace(/\r\n?/g, '\n');
+    const text = await decodeLyricFileBytes(new Uint8Array(buffer));
+    return text.trim() ? text : null;
 }
 
 export async function nativeFileForRef(ref: string, fileName: string, mimeType: string): Promise<File | null> {
@@ -269,13 +304,52 @@ export async function nativeAudioUrlForRef(ref: string, mimeType: string): Promi
 }
 
 /**
- * 原生曲目 → LocalSong。歌词不在这里填（要异步读），由调用方补 hasLocalLyrics /
- * localLyricsContent；`localLyricsFormat` 有意留空：上游的类型里没有 'lrc' 这一项。
+ * 异步补读原生曲目的文件标签（文档第 2 节）：标题/艺术家/专辑经 buildImportedMetadataSnapshot
+ * 逐字段回退，曲号/碟号/内嵌歌词/译文歌词按读取结果写回，封面走内容寻址资源模型
+ * （localCoverAssetId，列表只传引用）。修订未变化直接跳过；读取失败由调用方记录，旧值保留。
  */
+export async function refreshNativeTags(
+    song: LocalSong, fallback: { title?: string; artist?: string },
+): Promise<NativeCoverUpdate | undefined> {
+    const plugin = nativePlugin();
+    if (!song.nativeAudioRef || !plugin?.readTags) return;
+    const revision = nativeTagRevisionFor(song.fileSize, song.fileLastModified);
+    if (song.nativeTagRevision === revision && !song.localCoverNeedsAssetMigration) return;
+    const tags = await plugin.readTags({ ref: song.nativeAudioRef });
+    const snapshot = buildImportedMetadataSnapshot({
+        fileName: song.fileName, fallbackTitle: fallback.title, fallbackArtist: fallback.artist,
+        embeddedTitle: tags.title, embeddedArtists: tags.artists, embeddedAlbum: tags.album,
+    });
+    applyNativeTagsToSong(song, tags, revision, snapshot);
+    if (tags.lyricsLanguage || tags.lyricsHasTimeline !== undefined) {
+        noteNativeStep(`标签 ${song.fileName} 歌词语言=${tags.lyricsLanguage ?? '-'} 时间轴=${tags.lyricsHasTimeline ? '有' : '无'}`);
+    }
+    if (song.localCoverSource === 'folder') return 'preserve';
+    if (tags.coverStatus && tags.coverStatus !== 'present') return tags.coverStatus;
+    if (tags.coverBase64) {
+        if (tags.coverBase64.length > Math.ceil(MAX_NATIVE_COVER_BYTES / 3) * 4) return 'oversized';
+        try {
+            const bytes = decodeBase64(tags.coverBase64);
+            if (bytes.byteLength > MAX_NATIVE_COVER_BYTES) return 'oversized';
+            if (bytes.byteLength > 0) {
+                return new Blob([bytes], { type: tags.coverMime || 'image/jpeg' });
+            }
+        } catch (error) {
+            noteNativeStep(`封面 ${song.fileName} 处理失败 ${String(error)}`);
+        }
+    }
+    return 'unavailable';
+}
+
+/** 原生曲目 → LocalSong 的初始记录。标签为空时按文件名生成初始快照；refreshNativeTags
+ * 成功后 importedMetadata 会整体换成内嵌标签快照。`localLyricsFormat` 有意留空：
+ * 上游的类型里没有 'lrc' 这一项，旁挂歌词由调用方补 hasLocalLyrics / localLyricsContent。 */
 export function buildNativeSong(track: FoliaNativeTrack, meta: { title?: string; artist?: string }): LocalSong {
-    const baseName = track.fileName.replace(/\.[^.]+$/, '');
-    const title = meta.title || track.title || baseName;
-    const artistNames = meta.artist ? [meta.artist] : [];
+    const snapshot = buildImportedMetadataSnapshot({
+        fileName: track.fileName,
+        fallbackTitle: meta.title || track.title,
+        fallbackArtist: meta.artist,
+    });
     return {
         id: track.id,
         fileName: track.fileName,
@@ -285,9 +359,9 @@ export function buildNativeSong(track: FoliaNativeTrack, meta: { title?: string;
         fileLastModified: track.sourceModifiedAt ?? track.addedAt,
         mimeType: track.mimeType,
         addedAt: track.addedAt,
-        title,
+        title: snapshot.title,
         titleOrigin: 'import',
-        importedMetadata: { title, titleSource: 'filename', artistNames },
+        importedMetadata: snapshot,
         folderName: track.rootName ? `iOS 目录：${track.rootName}` : 'iOS 文件选择器',
         nativeAudioRef: track.ref,
         nativeLyricRef: track.lyricRef,
