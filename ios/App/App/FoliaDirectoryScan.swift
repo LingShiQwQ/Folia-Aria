@@ -416,11 +416,35 @@ enum FoliaDirectoryScanner {
 
     private static let storedCoverMimes: Set<String> = ["image/avif", "image/bmp", "image/gif", "image/jpeg", "image/png", "image/webp"]
 
+    // ImageIO may return a partial thumbnail even when the PNG decoder rejects
+    // its zlib header. The first two stream bytes can span several IDAT chunks.
+    private static func hasValidPNGStreamHeader(_ data: Data) -> Bool {
+        var offset = 8
+        var header: [UInt8] = []
+        while offset + 12 <= data.count {
+            let size = data[offset..<offset + 4].reduce(0) { ($0 << 8) | Int($1) }
+            guard size <= data.count - offset - 12 else { return false }
+            if data[offset + 4..<offset + 8].elementsEqual("IDAT".utf8) {
+                let start = offset + 8
+                header.append(contentsOf: data[start..<start + min(size, 2 - header.count)])
+                if header.count == 2 {
+                    let cmf = Int(header[0])
+                    let flags = Int(header[1])
+                    return cmf & 15 == 8 && cmf >> 4 <= 7 && flags & 32 == 0
+                        && (cmf * 256 + flags) % 31 == 0
+                }
+            }
+            offset += size + 12
+        }
+        return false
+    }
+
     private static func imageMime(for data: Data) -> String? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let identifier = CGImageSourceGetType(source),
               let type = UTType(identifier as String), type.conforms(to: .image),
               CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else { return nil }
+        if type.conforms(to: .png), !hasValidPNGStreamHeader(data) { return nil }
         // 解码缩略图验证像素，限制解码后保留的尺寸。
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
