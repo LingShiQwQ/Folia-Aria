@@ -69,7 +69,7 @@ for (const job of jobs) {
   }
 }
 
-const outDir = `docs/handoff/ci-run${run.run_number}`;
+const outDir = `dist/ci/ci-run${run.run_number}`;
 mkdirSync(outDir, { recursive: true });
 // jobs 响应里没有 logs_url，`GET /actions/runs/<id>/jobs/<id>/logs` 也是 404；
 // 真正能拿到日志与截图的是 workflow 的 artifact。

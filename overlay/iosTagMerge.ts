@@ -10,7 +10,7 @@ export const NATIVE_EMBEDDED_METADATA_VERSION = 7;
  * 提取器版本：readTags 的字段契约（曲号/碟号/封面/译文歌词）变化时升级，
  * 旧修订自然失配，下次扫描自动补读。
  */
-export const NATIVE_TAG_EXTRACTOR_VERSION = '4';
+export const NATIVE_TAG_EXTRACTOR_VERSION = '5';
 
 /** Swift FoliaDirectoryScanner.audioTags / FoliaLocal.readTags 的返回负载。 */
 export interface NativeTagPayload {

@@ -26,7 +26,7 @@ const iosAudio = process.env.FOLIA_IOS_AUDIO ?? 'native';
 if (iosAudio !== 'native' && iosAudio !== 'web') throw new Error('FOLIA_IOS_AUDIO 只接受 native 或 web');
 // 两种布局共用上游曲库和播放舞台，Sonnet 预览另加移动密度与安全区样式。
 // 只影响构建产物，运行时由 VITE_FOLIA_IOS_LAYOUT 决定。
-const iosLayout = (process.env.FOLIA_IOS_LAYOUT ?? 'upstream').trim().toLowerCase();
+const iosLayout = (process.env.FOLIA_IOS_LAYOUT ?? 'sonnet').trim().toLowerCase();
 if (iosLayout !== 'upstream' && iosLayout !== 'sonnet') {
     throw new Error(`FOLIA_IOS_LAYOUT 只接受 upstream 或 sonnet，收到 ${process.env.FOLIA_IOS_LAYOUT}`);
 }
@@ -132,6 +132,7 @@ console.log(`  src/debug/fixtureData.ts ✓（wav base64 ${fixtureWavB64.length}
 step('2b/6 写入 iOS 原生分支补丁');
 fs.copyFileSync(path.join(REPO, 'overlay', 'iosLocalMusic.ts'), path.join(REF, 'src', 'services', 'iosLocalMusic.ts'));
 fs.copyFileSync(path.join(REPO, 'overlay', 'iosProviderMatch.ts'), path.join(REF, 'src', 'services', 'iosProviderMatch.ts'));
+fs.copyFileSync(path.join(REPO, 'overlay', 'neteaseSearch.ts'), path.join(REF, 'src', 'services', 'neteaseSearch.ts'));
 fs.copyFileSync(path.join(REPO, 'overlay', 'iosTopControls.css'), path.join(REF, 'src', 'iosTopControls.css'));
 fs.copyFileSync(path.join(REPO, 'overlay', 'iosAudioBridge.ts'), path.join(REF, 'src', 'services', 'iosAudioBridge.ts'));
 fs.copyFileSync(path.join(REPO, 'overlay', 'rangeSeek.ts'), path.join(REF, 'src', 'services', 'rangeSeek.ts'));
@@ -141,6 +142,7 @@ fs.copyFileSync(path.join(REPO, 'overlay', 'iosLibraryPersistence.ts'), path.joi
 for (const name of ['iosNativePlayback.ts', 'nativePlaybackClock.ts', 'iosQueueItems.ts']) {
     fs.copyFileSync(path.join(REPO, 'overlay', name), path.join(REF, 'src', 'services', name));
 }
+fs.copyFileSync(path.join(REPO, 'overlay', 'lyricLineIndex.ts'), path.join(REF, 'src', 'utils', 'lyricLineIndex.ts'));
 const IOS_MARKER = 'folia-ios-native';
 
 function stripIosBlocks(content) {
@@ -486,6 +488,53 @@ fs.writeFileSync(path.join(REF, progressBar),
     "import { markSeekRelease } from '../services/seekTrace';\n" +
     "import { isIosNativeRuntime } from '../services/iosLocalMusic';\n" + progressSource);
 patchNativeAudio(replaceMobileAnchor);
+
+// 查行索引（文档第 4(a) 节）：语义不变，每帧 O(log n)；原倒扫实现保留在
+// overlay/lyricLineIndex.ts 的 findLatestActiveLineIndexLinear 里作测试对照。
+replaceMobileAnchor('src/utils/appPlaybackHelpers.ts',
+`export const findLatestActiveLineIndex = (lines: LyricData['lines'], time: number) => {
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+        const line = lines[index];
+        if (!line || time < line.startTime) {
+            continue;
+        }
+        if (time <= (line.renderHints?.renderEndTime ?? line.endTime)) {
+            return index;
+        }
+    }
+    return -1;
+};`,
+`// folia-ios-native:begin 查行改走时间索引（overlay/lyricLineIndex.ts）：9 个调用点零改动全受益。
+import { findLatestActiveLineIndexIndexed } from './lyricLineIndex';
+
+export const findLatestActiveLineIndex = (lines: LyricData['lines'], time: number): number =>
+    findLatestActiveLineIndexIndexed(lines, time);
+// folia-ios-native:end`);
+
+// iOS 后台 hold（文档第 4(b) 节）：上游只认 Electron 节流接口，iOS 上提前 return，
+// hold 永不生效。没有接口时改用页面可见性驱动同一个 store。
+replaceMobileAnchor('src/components/app/backgroundThrottling/useBackgroundLyricHold.ts',
+`        const electron = window.electron;
+        if (!electron?.getBackgroundThrottlingState) {
+            return;
+        }`,
+`        const electron = window.electron;
+        if (!electron?.getBackgroundThrottlingState) {
+            // folia-ios-native:begin iOS 没有 Electron 节流接口：页面可见性直接驱动 hold。
+            // 退后台后桥按 250ms 时钟保活（进度条、舞台结束、mods 播放时间），渲染器按
+            // held 暂停绘制；回前台时 installIosNativePlaybackSync 已拉取新原生快照，
+            // hold 解除订阅会立即跑一帧把歌词定位到当前行。
+            const syncVisibility = () => {
+                setLyricHoldReason('background', document.visibilityState === 'hidden');
+            };
+            syncVisibility();
+            document.addEventListener('visibilitychange', syncVisibility);
+            return () => {
+                document.removeEventListener('visibilitychange', syncVisibility);
+                setLyricHoldReason('background', false);
+            };
+            // folia-ios-native:end
+        }`);
 for (const name of ['iosMatchDialog.ts', 'iosMatchDialog.css', 'IosMatchExportNotice.tsx']) {
     fs.copyFileSync(path.join(REPO, 'overlay', name), path.join(REF, 'src', 'components', 'modal', name));
 }

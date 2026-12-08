@@ -1,5 +1,6 @@
 import type { Artist, SongResult } from '../types';
 import { parseLyricsAsync } from '../utils/lyrics/workerClient';
+import { rankNeteaseSongs } from './neteaseSearch';
 
 type Source = 'netease' | 'qq';
 export const isIosMatchProvider = (source: string): source is Source => source === 'qq' || source === 'netease';
@@ -50,7 +51,7 @@ export async function searchIosProvider(source: Source, text: string, limit: num
     const reply = await query<{ code: number; result: { songs?: NeteaseSong[]; songCount?: number } }>('netease', 'api/search/get',
         { s: search, limit: String(limit), type: '1', offset: '0' });
     if (!Array.isArray(reply.result?.songs) && reply.result?.songCount !== 0) throw new Error('Invalid NetEase search response');
-    const rows = reply.result.songs ?? [];
+    const rows = rankNeteaseSongs(reply.result.songs ?? [], search);
     if (!rows.length) return [];
     // Search often omits artwork. Fetch the page of album covers in one request.
     const details = await query<{ code: number; songs: NeteaseSong[] }>('netease', 'api/song/detail/',

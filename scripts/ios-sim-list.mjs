@@ -2,7 +2,7 @@
 // 记录 macOS 环境里可用的 iPhone / iPad 模拟器：名称、系统版本、UDID。
 // 用 `simctl list ... -j` 的 JSON，不解析文本（Xcode 的文本标题在不同版本里是
 // "== iOS 17.5 ==" 或 "-- iOS 18.5 --"，设备行也不一定带 "available" 字样）。
-// 用法：node scripts/ios-sim-list.mjs [--out docs/handoff/m3-sim-devices.json] [--kind iphone|ipad]
+// 用法：node scripts/ios-sim-list.mjs [--out dist/ci/m3-sim-devices.json] [--kind iphone|ipad]
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -84,7 +84,7 @@ const report = {
     available: devices.map((d) => ({ name: d.name, udid: d.udid, runtime: d.runtime, state: d.state })),
 };
 
-const outPath = outArg ? resolve(outArg) : resolve(ROOT, 'docs/handoff/m3-sim-devices.json');
+const outPath = outArg ? resolve(outArg) : resolve(ROOT, 'dist/ci/m3-sim-devices.json');
 mkdirSync(dirname(outPath), { recursive: true });
 writeFileSync(outPath, JSON.stringify(report, null, 2), 'utf8');
 console.log(`[ok] 可用 iOS 模拟器 ${devices.length} 台，运行时：${report.runtimes.join(', ')}`);

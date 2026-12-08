@@ -282,6 +282,10 @@ enum FoliaDirectoryScanner {
         if url.pathExtension.lowercased() == "flac", let tags = try flacComments(at: url) {
             return tags
         }
+        return try assetTags(at: url)
+    }
+
+    private static func assetTags(at url: URL) throws -> [String: Any] {
         let asset = AVURLAsset(url: url)
         guard asset.isReadable else { throw CocoaError(.fileReadCorruptFile) }
         // commonMetadata 是归一化子集；asset.metadata 保留格式专属帧（ID3 USLT/SYLT、
@@ -310,12 +314,12 @@ enum FoliaDirectoryScanner {
                 .compactMap { strippedText($0.stringValue) }
         }
         var artists: [String] = []
-        for identifier in [AVMetadataIdentifier.commonIdentifierArtist, .iTunesMetadataArtist] {
+        for identifier in [AVMetadataIdentifier.commonIdentifierArtist, .iTunesMetadataArtist, .id3MetadataLeadPerformer] {
             for value in texts(identifier) where !artists.contains(value) { artists.append(value) }
         }
         var tags: [String: Any] = ["artists": artists]
-        tags["title"] = texts(.commonIdentifierTitle).first ?? texts(.iTunesMetadataSongName).first
-        tags["album"] = texts(.commonIdentifierAlbumName).first ?? texts(.iTunesMetadataAlbum).first
+        tags["title"] = texts(.commonIdentifierTitle).first ?? texts(.iTunesMetadataSongName).first ?? texts(.id3MetadataTitleDescription).first
+        tags["album"] = texts(.commonIdentifierAlbumName).first ?? texts(.iTunesMetadataAlbum).first ?? texts(.id3MetadataAlbumTitle).first
         // 曲号/碟号：值可能是数字，也可能是 "3/12" 这样的文本。
         for (key, identifiers) in [("trackNumber", [AVMetadataIdentifier.iTunesMetadataTrackNumber, .id3MetadataTrackNumber]),
                                    ("discNumber", [AVMetadataIdentifier.iTunesMetadataDiscNumber, .id3MetadataPartOfASet])] {
@@ -336,7 +340,8 @@ enum FoliaDirectoryScanner {
         for identifier in [AVMetadataIdentifier.commonIdentifierArtwork, .iTunesMetadataCoverArt,
                            .id3MetadataAttachedPicture, .quickTimeMetadataArtwork] {
             for item in AVMetadataItem.metadataItems(from: items, filteredByIdentifier: identifier) {
-                guard let data = item.dataValue, !data.isEmpty else {
+                let picture = item.dataValue ?? ((item.value as? NSDictionary)?["data"] as? Data)
+                guard let data = picture, !data.isEmpty else {
                     artworkUnavailable = true
                     continue
                 }
@@ -443,7 +448,7 @@ enum FoliaDirectoryScanner {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let identifier = CGImageSourceGetType(source),
               let type = UTType(identifier as String), type.conforms(to: .image),
-              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else { return nil }
+              CGImageSourceGetCount(source) > 0 else { return nil }
         if type.conforms(to: .png), !hasValidPNGStreamHeader(data) { return nil }
         // 解码缩略图验证像素，限制解码后保留的尺寸。
         let options: [CFString: Any] = [
@@ -473,9 +478,20 @@ enum FoliaDirectoryScanner {
     private static func flacComments(at url: URL) throws -> [String: Any]? {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
-        guard try file.read(upToCount: 4) == Data("fLaC".utf8) else { return nil }
         let fileEnd = try file.seekToEnd()
-        try file.seek(toOffset: 4)
+        var markerOffset: UInt64 = 0
+        while true {
+            try file.seek(toOffset: markerOffset)
+            guard let header = try file.read(upToCount: 10), header.count >= 4 else { return nil }
+            if header.prefix(4).elementsEqual("fLaC".utf8) { break }
+            guard header.count == 10, header.prefix(3).elementsEqual("ID3".utf8),
+                  (2...4).contains(header[3]), header[6...9].allSatisfy({ $0 < 128 }) else { return nil }
+            let size = header[6...9].reduce(UInt64(0)) { ($0 << 7) | UInt64($1) }
+            let footer: UInt64 = header[3] == 4 && header[5] & 0x10 != 0 ? 10 : 0
+            markerOffset += 10 + size + footer
+            guard markerOffset <= fileEnd else { return nil }
+        }
+        try file.seek(toOffset: markerOffset + 4)
         var tags: [String: Any] = [:]
         var artists: [String] = []
         var cover: FlacPicture?
@@ -568,6 +584,14 @@ enum FoliaDirectoryScanner {
         }
         tags["coverStatus"] = coverStatus(present: cover != nil, unavailable: artworkUnavailable,
                                           oversized: artworkOversized)
+        // Some hybrid files store only part of their metadata in the FLAC blocks.
+        if markerOffset > 0, let prefixTags = try? assetTags(at: url) {
+            if artists.isEmpty { tags["artists"] = prefixTags["artists"] }
+            if cover == nil, prefixTags["coverBase64"] != nil {
+                tags["coverStatus"] = "present"
+            }
+            tags.merge(prefixTags) { flacValue, _ in flacValue }
+        }
         return tags
     }
 

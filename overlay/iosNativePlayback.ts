@@ -78,6 +78,7 @@ function trackInfo(song: SongResult, ref = song.iosAudioRef) {
         title: song.name,
         artist: song.artists.map(artist => artist.name).join(' / '),
         album: song.album?.name ?? '',
+        artworkUrl: song.album?.coverUrl,
         duration: song.durationMs / 1000,
     };
 }

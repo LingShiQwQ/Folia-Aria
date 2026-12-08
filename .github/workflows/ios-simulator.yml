@@ -16,7 +16,7 @@ on:
 
 env:
   UPSTREAM_SHA: a82d000d077e4731427bff895db5dc6b3c3c8c7b
-  EVIDENCE_DIR: docs/handoff/ios-sim
+  EVIDENCE_DIR: dist/ci/ios-sim
 
 jobs:
   simulator:
@@ -116,7 +116,7 @@ jobs:
 
       - name: 跑四项播放操作 XCUITest
         env:
-          FOLIA_EVIDENCE_DIR: ${{ github.workspace }}/docs/handoff/ios-sim
+          FOLIA_EVIDENCE_DIR: ${{ github.workspace }}/dist/ci/ios-sim
           FOLIA_ORIENT: ${{ matrix.orientation }}
         run: |
           set -o pipefail
@@ -191,6 +191,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ios-sim-${{ matrix.label }}
-          path: docs/handoff/ios-sim/
+          path: dist/ci/ios-sim/
           if-no-files-found: warn
 

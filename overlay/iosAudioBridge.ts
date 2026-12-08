@@ -153,6 +153,7 @@ export async function pushNowPlaying(): Promise<Record<string, unknown>> {
         title: song?.name ?? '',
         artist: (song?.artists ?? []).map((artist) => artist.name).join(' / '),
         album: song?.album?.name ?? '',
+        artworkUrl: song?.album?.coverUrl,
         duration: state.duration > 0 ? state.duration : (audio?.duration ?? 0),
         elapsed: audio?.currentTime ?? 0,
         rate: audio && !audio.paused ? audio.playbackRate : 0,

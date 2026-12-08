@@ -8,6 +8,7 @@ struct FoliaPlaybackTrack {
     let title: String
     let artist: String
     let album: String
+    let artworkURL: URL?
     let duration: Double
 
     init?(_ data: [String: Any]) {
@@ -17,6 +18,7 @@ struct FoliaPlaybackTrack {
         title = data["title"] as? String ?? ""
         artist = data["artist"] as? String ?? ""
         album = data["album"] as? String ?? ""
+        artworkURL = (data["artworkUrl"] as? String).flatMap { URL(string: $0) }
         let length = data["duration"] as? Double ?? 0
         duration = length.isFinite ? max(0, length) : 0
     }
@@ -136,7 +138,8 @@ final class FoliaNativePlayback {
         }
         let updated = queueItemId.flatMap { queue[$0]?.track }
         let metadataChanged = updated.map {
-            current.ref == $0.ref && (current.title != $0.title || current.artist != $0.artist || current.album != $0.album)
+            current.ref == $0.ref && (current.title != $0.title || current.artist != $0.artist
+                || current.album != $0.album || current.artworkURL != $0.artworkURL)
         } ?? false
         if metadataChanged, let updated {
             track = updated

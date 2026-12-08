@@ -2,7 +2,7 @@
 // 模拟器冒烟：启动已构建的 App，截图舞台，确认应用能起来并停在歌词舞台。
 // 四项播放操作的正确性由 AppTests（XCUITest）负责，这里只证明“能启动、能看到舞台”。
 // 失败时把设备日志与崩溃报告一起写进证据目录，避免只留下一句“进程不在”。
-// 用法：node scripts/ios-smoke.mjs --udid <UDID> --label iphone-portrait [--app <App.app>] [--out docs/handoff/ios-sim]
+// 用法：node scripts/ios-smoke.mjs --udid <UDID> --label iphone-portrait [--app <App.app>] [--out dist/ci/ios-sim]
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -19,7 +19,7 @@ function flag(name, fallback) {
 
 const udid = flag('--udid');
 const label = flag('--label', 'sim');
-const outDir = resolve(ROOT, flag('--out', 'docs/handoff/ios-sim'));
+const outDir = resolve(ROOT, flag('--out', 'dist/ci/ios-sim'));
 if (!udid) {
     console.error('[error] 缺少 --udid <模拟器 UDID>');
     process.exit(1);

@@ -31,9 +31,9 @@ const embeddedSnapshot = {
 };
 
 test('extractor revision pins the field contract and file identity', () => {
-    assert.equal(NATIVE_TAG_EXTRACTOR_VERSION, '4');
+    assert.equal(NATIVE_TAG_EXTRACTOR_VERSION, '5');
     assert.equal(NATIVE_EMBEDDED_METADATA_VERSION, 7);
-    assert.equal(nativeTagRevisionFor(1234, 5678), '4:1234:5678');
+    assert.equal(nativeTagRevisionFor(1234, 5678), '5:1234:5678');
     // 提取器升级后旧修订必然失配 → 下次扫描补读；文件大小或修改时间变化同样失配。
     assert.notEqual(nativeTagRevisionFor(1234, 5678), '3:1234:5678');
     assert.notEqual(nativeTagRevisionFor(1234, 5678), nativeTagRevisionFor(1235, 5678));

@@ -267,6 +267,33 @@ export const usePlaybackStore = create`);
             showLine(lyrics ? findLatestActiveLineIndex(lyrics.lines, effectiveLyricTime) : -1);
         } else if (isExternalRouteActive) {
             // A frame`);
+    // 空闲信号（文档第 4(a) 节）：空频谱复用模块级常量、只在非空时通知一次；
+    // 呼吸值仅在页面可见时推送（隐藏场景由后台 hold 路径接管 250ms 时钟）。
+    replace(visualizer, 'const HELD_TICK_MS = 250;', 'const HELD_TICK_MS = 250;\nconst IDLE_EMPTY_SIGNAL = new Uint8Array(0);');
+    replace(visualizer, `        } else {
+            const time = Date.now() / 2000;
+            const breath = (Math.sin(time) + 1) * 20;
+            audioPower.set(breath);
+            audioBands.bass.set(breath);
+            audioBands.lowMid.set(breath);
+            audioBands.mid.set(breath);
+            audioBands.vocal.set(breath);
+            audioBands.treble.set(breath);
+            audioBands.spectrum?.set(new Uint8Array(0));
+        }`, `        } else {
+            const idleSpectrum = audioBands.spectrum;
+            if (idleSpectrum && idleSpectrum.get().length !== 0) idleSpectrum.set(IDLE_EMPTY_SIGNAL);
+            if (document.visibilityState !== 'hidden') {
+                const time = Date.now() / 2000;
+                const breath = (Math.sin(time) + 1) * 20;
+                audioPower.set(breath);
+                audioBands.bass.set(breath);
+                audioBands.lowMid.set(breath);
+                audioBands.mid.set(breath);
+                audioBands.vocal.set(breath);
+                audioBands.treble.set(breath);
+            }
+        }`);
 
     const mediaSession = 'src/hooks/useMediaSessionBridge.ts';
     imports(mediaSession, "import { useEffect } from 'react';", 'isIosNativeSource', '../services/iosNativePlayback');

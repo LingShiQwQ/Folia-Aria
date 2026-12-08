@@ -297,6 +297,12 @@ function patchMatchSearch(replace, lyricDir) {
         ? searchIosMatchMetadata(safeQuery, limit)
         : (options.manual ? getIosManualMatchAccess(source) : getLyricSourceAccess(source)).search(safeQuery, limit, target);
     const results = await waitForProvider(request, options.signal);`);
+    replace(metadata, '    return results\n        .map(result => normalizeOnlineMetadataCandidate(source, result, target))',
+        `    const candidates = results.map(result => normalizeOnlineMetadataCandidate(source, result, target));
+    if (source === 'netease' && options.manual && isIosNativeRuntime()
+        && safeQuery !== buildLyricSearchQuery(target.title, target.artist, target.album)) return candidates.slice(0, limit);
+    return candidates`);
+    replace(metadata, 'import { searchIosMatchMetadata }', 'import { isIosNativeRuntime, searchIosMatchMetadata }');
 
     const coverCache = 'src/services/coverCache.ts';
     replace(coverCache, "import { isCoverFetchedThroughProxy } from '../utils/coverUrl';",
@@ -381,6 +387,8 @@ function patchMatchSearch(replace, lyricDir) {
         "        if (reportErrors) throw error;\n        console.warn('[AMLLDB] Search failed:', params, error);");
 
     const sources = 'src/utils/lyrics/lyricMatchSources.ts';
+    replace(sources, "import { calculateMatchScore } from './matchScore';",
+        "import { calculateMatchScore } from './matchScore';\nimport { buildLyricSearchQuery } from './searchQuery';");
     replace(sources, "import { getOnlineMusicProvider } from '../../services/onlineMusic/providerRegistry';",
         "import { getOnlineMusicProvider } from '../../services/onlineMusic/providerRegistry';\nimport { isIosNativeRuntime } from '../../services/iosLocalMusic';\nimport { fetchIosProviderLyrics, isIosMatchProvider, searchIosProvider } from '../../services/iosProviderMatch';");
     replace(sources, 'export async function searchLyricsByMatchSource(', `export function getIosManualMatchAccess(source: LyricProviderSource): LyricSourceAccess {
@@ -398,7 +406,12 @@ export async function searchLyricsByMatchSource(`);
         'fetchAmllDbLyrics(platform, getAmllDbMusicIds(platform, song), reportErrors)');
     replace(sources, '    return sortByMatchScore(await getLyricSourceAccess(source).search(query, MATCH_WINDOW_SEARCH_LIMIT, target), target);',
         `    if (source === 'amll' && isIosNativeRuntime()) return searchAmllDbLyricCandidates(query, target, true);
-    return sortByMatchScore(await getIosManualMatchAccess(source).search(query, MATCH_WINDOW_SEARCH_LIMIT, target), target);`);
+    const candidates = await getIosManualMatchAccess(source).search(query, MATCH_WINDOW_SEARCH_LIMIT, target);
+    if (source === 'netease' && isIosNativeRuntime()
+        && query.trim() !== buildLyricSearchQuery(target.title, target.artist, target.album)) {
+        return candidates;
+    }
+    return sortByMatchScore(candidates, target);`);
     replace(sources, '    const result = await getLyricSourceAccess(source).fetch(selectedResult, { chorusRanges: [] });',
         `    const result = source === 'amll' && isIosNativeRuntime()
         ? await fetchAmllDbCandidateLyrics(selectedResult, true)

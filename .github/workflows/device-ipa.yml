@@ -2,14 +2,6 @@ name: Build unsigned device IPA
 on:
   workflow_dispatch:
     inputs:
-      layout:
-        description: 只出这一种布局（推送时两种布局各出一包）
-        type: choice
-        required: true
-        default: upstream
-        options:
-          - upstream
-          - sonnet
       ipa_name:
         description: 产物文件名（留空用该布局默认名）
         required: false
@@ -58,9 +50,9 @@ jobs:
       - name: 跑整目录扫描单测
         run: |
           set -eo pipefail
-          mkdir -p docs/handoff/ios-scan-tests
-          node scripts/ios-sim-list.mjs --out docs/handoff/ios-scan-tests/sim-devices.json
-          SIM_UDID=$(node -e 'const r=require("fs").readFileSync("docs/handoff/ios-scan-tests/sim-devices.json","utf8");const p=JSON.parse(r).chosen.iphone;if(!p)throw new Error("没有 iPhone 模拟器");console.log(p.udid)')
+          mkdir -p dist/ci/ios-scan-tests
+          node scripts/ios-sim-list.mjs --out dist/ci/ios-scan-tests/sim-devices.json
+          SIM_UDID=$(node -e 'const r=require("fs").readFileSync("dist/ci/ios-scan-tests/sim-devices.json","utf8");const p=JSON.parse(r).chosen.iphone;if(!p)throw new Error("没有 iPhone 模拟器");console.log(p.udid)')
           echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
           xcodebuild test \
             -project ios/App/App.xcodeproj \
@@ -69,48 +61,26 @@ jobs:
             -destination "platform=iOS Simulator,id=$SIM_UDID" \
             -only-testing:AppTests/DirectoryScanTests \
             -derivedDataPath ios/App/build-scan \
-            -resultBundlePath docs/handoff/ios-scan-tests/DirectoryScanTests.xcresult \
+            -resultBundlePath dist/ci/ios-scan-tests/DirectoryScanTests.xcresult \
             CODE_SIGNING_ALLOWED=NO \
-            2>&1 | tee docs/handoff/ios-scan-tests/test.log | tail -40
-          grep -E "Test Suite 'DirectoryScanTests' passed|Executed [0-9]+ tests" docs/handoff/ios-scan-tests/test.log || {
+            2>&1 | tee dist/ci/ios-scan-tests/test.log | tail -40
+          grep -E "Test Suite 'DirectoryScanTests' passed|Executed [0-9]+ tests" dist/ci/ios-scan-tests/test.log || {
             echo '扫描单测失败（前 30 条错误）:'
-            grep -n 'error:' docs/handoff/ios-scan-tests/test.log | head -30 || true
+            grep -n 'error:' dist/ci/ios-scan-tests/test.log | head -30 || true
             exit 1
           }
       - name: 失败时也留证据
         if: always()
-        run: ls -1 docs/handoff/ios-scan-tests || true
+        run: ls -1 dist/ci/ios-scan-tests || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ios-scan-tests
-          path: docs/handoff/ios-scan-tests/
+          path: dist/ci/ios-scan-tests/
           if-no-files-found: warn
-  device-upstream:
-    needs: scan-tests
-    if: always() && (github.event_name != 'workflow_dispatch' || inputs.layout == 'upstream') && (needs.scan-tests.result == 'success' || needs.scan-tests.result == 'skipped')
-    runs-on: macos-15
-    timeout-minutes: 60
-    env:
-      FOLIA_IOS_LAYOUT: upstream
-      FOLIA_IPA_NAME: ${{ inputs.ipa_name }}
-      # 两个布局用同一个构建号（默认取本次 run 序号）：构建号不同会让后装的那包被当成降级，
-      # A/B 与回退就得分开卸载。区分靠包名和 SOURCE.txt 的 Layout 行。
-      FOLIA_IPA_BUILD: ${{ inputs.build_number != '' && inputs.build_number || github.run_number }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - run: bash scripts/build-device-ipa.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Folia-Aria-device-IPA
-          path: dist/*.ipa
-          if-no-files-found: error
   device-sonnet:
     needs: scan-tests
-    if: always() && (github.event_name != 'workflow_dispatch' || inputs.layout == 'sonnet') && (needs.scan-tests.result == 'success' || needs.scan-tests.result == 'skipped')
+    if: always() && (needs.scan-tests.result == 'success' || needs.scan-tests.result == 'skipped')
     runs-on: macos-15
     timeout-minutes: 60
     env:

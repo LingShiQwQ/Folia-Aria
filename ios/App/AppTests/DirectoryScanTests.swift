@@ -75,6 +75,18 @@ final class DirectoryScanTests: XCTestCase {
         XCTAssertThrowsError(try FoliaDirectoryScanner.audioTags(at: url))
     }
 
+    func testFlacTagsAndCoverAfterLeadingID3Padding() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).flac")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let prefix = Data([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 1, 0]) + Data(repeating: 0, count: 128)
+        let file = flacFile(comments: ["TITLE=内嵌标题", "ARTIST=甲"], after: [flacPicture(png)])
+        try (prefix + file).write(to: url)
+        let tags = try FoliaDirectoryScanner.audioTags(at: url)
+        XCTAssertEqual(tags["title"] as? String, "内嵌标题")
+        XCTAssertEqual(tags["artists"] as? [String], ["甲"])
+        XCTAssertEqual(tags["coverBase64"] as? String, png.base64EncodedString())
+    }
+
     func testFlacNativePicturesBeforeAndAfterComment() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).flac")
         defer { try? FileManager.default.removeItem(at: url) }

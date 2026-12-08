@@ -1,6 +1,7 @@
 import AVFoundation
 import Capacitor
 import Foundation
+import ImageIO
 import MediaPlayer
 import UIKit
 
@@ -39,6 +40,9 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     private var sessionActive = false
     private var lastInterruption = "none"
     private var lastNowPlaying: [String: Any] = [:]
+    private var artworkURL: URL?
+    private var artworkTask: Task<Void, Never>?
+    private var artwork: MPMediaItemArtwork?
     private var startedAt = Date()
     private var lifecycleObservers: [NSObjectProtocol] = []
     private var nativeProgress = FoliaNowPlayingProgress()
@@ -50,6 +54,7 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     })
 
     deinit {
+        artworkTask?.cancel()
         let center = NotificationCenter.default
         if let interruptionObserver { center.removeObserver(interruptionObserver) }
         if let routeChangeObserver { center.removeObserver(routeChangeObserver) }
@@ -108,7 +113,8 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
             MPNowPlayingInfoPropertyPlaybackRate: rate,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1
         ]
-        // 封面在容器里取不到（`/__folia_cover/` 在包内不渲染），先留空，属于已知限制。
+        refreshArtwork(call.getString("artworkUrl").flatMap { URL(string: $0) })
+        info[MPMediaItemPropertyArtwork] = artwork
         if let artworkBase64 = call.getString("artworkBase64"),
            let data = Data(base64Encoded: artworkBase64),
            let image = UIImage(data: data) {
@@ -232,16 +238,61 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func clearNowPlaying() {
+        refreshArtwork(nil)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         lastNowPlaying = [:]
     }
 
-    private func publish(_ snapshot: [String: Any]) {
+    private func refreshArtwork(_ url: URL?) {
+        guard url != artworkURL else { return }
+        artworkTask?.cancel()
+        artworkURL = url
+        artwork = nil
+        guard let url else { return }
+        artworkTask = Task.detached(priority: .utility) { [weak self] in
+            do {
+                let file: URL
+                var temporaryFile: URL?
+                defer { if let temporaryFile { try? FileManager.default.removeItem(at: temporaryFile) } }
+                if url.scheme == "folia-cover", url.host == "asset",
+                   let id = String(url.path.dropFirst()).removingPercentEncoding,
+                   let digest = FoliaCoverStore.digest(id), let asset = try FoliaCoverStore.asset(digest) {
+                    file = asset.url
+                } else if url.scheme?.lowercased() == "https" {
+                    let (download, response) = try await URLSession.shared.download(from: url)
+                    temporaryFile = download
+                    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return }
+                    file = download
+                } else { return }
+                try Task.checkCancellation()
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 600
+                ]
+                guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+                      let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return }
+                await MainActor.run {
+                    guard let self, !Task.isCancelled, self.artworkURL == url else { return }
+                    let image = UIImage(cgImage: thumbnail)
+                    self.artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+                    if self.native.track != nil {
+                        self.publish(self.native.snapshot(), artworkChanged: true)
+                    }
+                    // Web playback includes the image in its next progress update.
+                }
+            } catch { return }
+        }
+    }
+
+    private func publish(_ snapshot: [String: Any], artworkChanged: Bool = false) {
         let now = ProcessInfo.processInfo.systemUptime
         if let track = native.track {
-            let metadataChanged = lastNowPlaying[MPMediaItemPropertyTitle] as? String != track.title
+            let metadataChanged = artworkChanged || artworkURL != track.artworkURL
+                || lastNowPlaying[MPMediaItemPropertyTitle] as? String != track.title
                 || lastNowPlaying[MPMediaItemPropertyArtist] as? String != track.artist
                 || lastNowPlaying[MPMediaItemPropertyAlbumTitle] as? String != track.album
+            refreshArtwork(track.artworkURL)
             if let progress = nativeProgress.update(snapshot, at: now, metadataChanged: metadataChanged) {
                 lastNowPlaying = [
                     MPMediaItemPropertyTitle: track.title,
@@ -252,6 +303,7 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
                     MPNowPlayingInfoPropertyPlaybackRate: progress.rate,
                     MPNowPlayingInfoPropertyDefaultPlaybackRate: 1
                 ]
+                lastNowPlaying[MPMediaItemPropertyArtwork] = artwork
                 writeNativeNowPlaying(lastNowPlaying)
                 if progress.seekChanged, let seek = snapshot["seek"] as? [String: Any], let request = seek["id"] as? String {
                     NSLog("[folia-seek] now-playing track=%@ item=%ld request=%@ phase=%@ sequence=%ld elapsed=%.3f rate=%.3f uptime=%.3f",
@@ -320,18 +372,8 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
             self?.dispatch("seek", position)
             return .success
         }
-        center.skipForwardCommand.isEnabled = true
-        center.skipForwardCommand.preferredIntervals = [15]
-        center.skipForwardCommand.addTarget { [weak self] _ in
-            self?.dispatch("skipForward", nil)
-            return .success
-        }
-        center.skipBackwardCommand.isEnabled = true
-        center.skipBackwardCommand.preferredIntervals = [15]
-        center.skipBackwardCommand.addTarget { [weak self] _ in
-            self?.dispatch("skipBackward", nil)
-            return .success
-        }
+        center.skipForwardCommand.isEnabled = false
+        center.skipBackwardCommand.isEnabled = false
         commandsInstalled = true
     }
 

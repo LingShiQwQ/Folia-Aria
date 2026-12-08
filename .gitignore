@@ -11,11 +11,4 @@ xcuserdata/
 # 本地 AI 交接文档与历史记录
 /.ai/
 
-# CI 证据本地下载位（跑完 CI 后按需强制提交）
-docs/handoff/ios-sim/
-
 .DS_Store
-
-docs/handoff/ci-run*/syslog-*.txt
-docs/handoff/**/syslog-*.txt
-docs/handoff/**/*.xcresult/

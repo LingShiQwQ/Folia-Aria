@@ -1,27 +1,33 @@
 # Repository Guidelines
 
-## 项目目标
+Folia-Aria 是 Folia 音乐播放器的 iOS / iPadOS 移植。上游 Web 界面负责曲库和同步歌词舞台，Capacitor 桥接 Swift 实现的文件访问、音频会话与锁屏控制。
 
-Folia-Aria 将 Folia 音乐播放器移植到 iOS 和 iPadOS，保留其核心体验：播放音乐时，用户可以进入全屏歌词舞台，歌词动画随播放进度同步。首个可用版本优先打通本地音乐播放，让同一首歌在 iPhone 和 iPad 上都能完成导入、播放、拖动进度和锁屏续播。
+## 工程结构
 
-## 架构与参考项目
+- `overlay/` 存放注入上游的 TypeScript、React 和 CSS。`scripts/build-web.mjs` 应用补丁并生成 `app/web/`。修改界面或播放逻辑时，编辑对应的 overlay 或补丁脚本。
+- `ios/App/App/` 存放 Swift 插件和应用入口，图标及启动图位于 `Assets.xcassets/`。`test/fixtures/m2/` 提供互相配套的 WAV 和 LRC 测试素材。
+- 后续交接文档统一放在 Git 忽略的 `.ai/`。在这里记录当前任务、复现条件和未验证项。
 
-以上游 Folia 为歌词渲染和交互行为的基准，参考 Android 移植中前端与原生能力的分工。优先验证现有 Web 播放界面和歌词引擎能否在 Capacitor iOS 容器中复用。文件访问、音频会话和锁屏控制由 Apple 平台层负责。记录实际采用的上游提交，便于后续同步。[Folia 上游](https://github.com/chthollyphile/folia-major) · [Android 移植参考](https://github.com/whycfawa/folia-android)
+## 构建与本地开发
 
-## 当前任务
+使用 Node.js 24。在仓库根目录运行 `npm ci`。Windows 上准备一份专用于构建的 `chthollyphile/folia-major` 检出，将其切到 `scripts/build-web.mjs` 中的 `PINNED_SHA`。构建脚本会还原该检出中已跟踪文件的修改。以下命令使用 PowerShell，路径按本机调整。
 
-已有可侧载的 iPhone / iPad 真机 IPA，Capacitor 容器、本地文件选择器、曲库索引和系统音频桥已接入。当前开发从负责人的真机反馈出发。
+```powershell
+$env:FOLIA_WEB_REF = 'D:\Data\Projects\folia-web-reference'
+npm --prefix "$env:FOLIA_WEB_REF" ci
+npm run web:build -- --no-sync
+npm run web:serve
+```
 
-1. **优先试用 Sonnet 的移动样式。** 以 Sonnet 提交 `7bc025c` 为参照，在 iOS 预览模式下使用上游曲库、播放胶囊和歌词舞台。把样式选择器对到实际控件，优先解决底部透明层拦截触摸、标题和播放控件贴边、矮屏面板无法滚动的问题。内容层在系统安全区内再留出视觉边距，背景可铺满。交付单独命名、可回退的预览 IPA，由负责人决定是否采用。[详细实施步骤](docs/Sonnet移动样式试行方案.md)
-2. **支持整目录导入。** 支持“文件”里的 Folia-Aria/Music 和用户授权的音乐目录。递归索引原文件，在各自目录内配对同名歌词。移除共享曲目只移除索引。在线匹配成功后优先将元数据、歌词和封面导出到 Folia-Aria/Matches，保留用户原有音频及歌词。重复扫描时更新已有记录，保留队列引用；部分文件读取失败时报告原因。
-3. **定位音轨跳转延迟。** 真机上松开进度条后，需要几秒才听到目标片段。分别记录松手、提交跳转、活动音轨定位和恢复播放的时间，根据实际延迟所在环节修复。[真机反馈与解决思路](docs/移动端待解决问题.md)
+`--no-sync` 仅生成 Web 资源，`web:serve` 用于本地预览。默认构建 Sonnet 布局，设备 IPA 工作流只打 Sonnet 包。在装有 Xcode 的 Mac 上运行 `bash scripts/build-device-ipa.sh`，可在 `dist/` 取得用于重签侧载的 IPA。
 
-本地播放体验稳定后再评估 Navidrome 等在线音源。
+## 编码与测试
 
-## 开发与交付
+沿用所在模块的格式。Swift 和 overlay TypeScript 通常使用四空格缩进，类型用 PascalCase，函数和变量用 camelCase。注入上游的补丁与目标文件对齐。Web 构建包含 TypeScript 类型检查。
 
-- 平台适配代码放在 `overlay/` 和 `ios/App/App/`。上游 Web 固定在 `a82d000d077e4731427bff895db5dc6b3c3c8c7b`，由 `scripts/build-web.mjs` 应用补丁；改动应能从干净的上游检出重建。
-- Windows 使用 Node 24。在仓库根目录执行 `npm ci`，设置 `FOLIA_WEB_REF` 指向固定上游检出并在该检出安装依赖，再运行 `npm run web:build -- --no-sync`。真机包在 macOS 上通过 `bash scripts/build-device-ipa.sh` 生成，供负责人重签侧载。
-- 模型负责实现、代码级检查和构建，优先使用文件、命令行和脚本。控件交互、触屏手感、布局和实际出声时刻由负责人在真机上手动判断。交付时注明源码提交、构建结果及仍待真机确认的问题。
+- JavaScript 回归测试使用 Node 测试运行器，文件名采用 `*.test.mjs`。运行 `node --test test/seek.test.mjs` 检查拖动事件顺序和播放时钟。
+- Swift XCTest 位于 `ios/App/AppTests/*Tests.swift`。在 macOS 上按 `.github/workflows/device-ipa.yml` 的 `scan-tests` 步骤准备工程并运行目录扫描测试。触控手感、布局和实际出声时刻由负责人在真机确认。
 
-提交信息用动词说明改动，例如 `修复拖动进度后的歌词定位`。PR 写明影响的平台、验证设备和复现步骤，有关联议题时附链接。歌词时序问题注明测试曲、操作时间点及预期歌词。
+## 提交与拉取请求
+
+提交标题沿用中文动词短句，例如「统一 iOS 曲库入口」。PR 写明影响平台、复现步骤、已运行的测试及待真机确认的行为，并关联相关议题。布局变更附设备尺寸和截图，歌词时序问题注明测试曲、跳转时间点和预期歌词。

@@ -5,9 +5,7 @@ cd "$(dirname "$0")/.."
 repo="$PWD"
 xcrun --sdk iphoneos --show-sdk-version
 
-# 移动样式布局：upstream（默认）或 sonnet（同一套曲库的移动样式预览）。
-# 预览包另给名字与构建号（同一 app id，覆盖安装即可回退到上一版）。
-ios_layout="${FOLIA_IOS_LAYOUT:-upstream}"
+ios_layout="${FOLIA_IOS_LAYOUT:-sonnet}"
 case "$ios_layout" in
   upstream | sonnet) ;;
   *)
