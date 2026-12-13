@@ -11,12 +11,12 @@ on:
         required: false
         default: ''
       scan_tests:
-        description: 是否顺带跑整目录扫描的模拟器单测
+        description: 是否运行目录扫描和系统播放进度单测
         type: boolean
         required: false
         default: true
   push:
-    branches: [codex/device-ipa-handoff]
+    branches: [master, codex/device-ipa-handoff]
 permissions:
   contents: read
 jobs:
@@ -47,7 +47,7 @@ jobs:
         env:
           FOLIA_WEB_REF: ${{ runner.temp }}/folia-web-reference
         run: node scripts/build-web.mjs
-      - name: 跑整目录扫描单测
+      - name: 运行目录扫描和系统播放进度单测
         run: |
           set -eo pipefail
           mkdir -p dist/ci/ios-scan-tests
@@ -60,15 +60,17 @@ jobs:
             -configuration Debug \
             -destination "platform=iOS Simulator,id=$SIM_UDID" \
             -only-testing:AppTests/DirectoryScanTests \
+            -only-testing:AppTests/NowPlayingProgressTests \
             -derivedDataPath ios/App/build-scan \
-            -resultBundlePath dist/ci/ios-scan-tests/DirectoryScanTests.xcresult \
+            -resultBundlePath dist/ci/ios-scan-tests/NativeTests.xcresult \
             CODE_SIGNING_ALLOWED=NO \
             2>&1 | tee dist/ci/ios-scan-tests/test.log | tail -40
-          grep -E "Test Suite 'DirectoryScanTests' passed|Executed [0-9]+ tests" dist/ci/ios-scan-tests/test.log || {
-            echo '扫描单测失败（前 30 条错误）:'
-            grep -n 'error:' dist/ci/ios-scan-tests/test.log | head -30 || true
-            exit 1
-          }
+          for suite in DirectoryScanTests NowPlayingProgressTests; do
+            grep -F "Test Suite '$suite' passed" dist/ci/ios-scan-tests/test.log || {
+              echo "::error::未找到 $suite 通过记录"
+              exit 1
+            }
+          done
       - name: 失败时也留证据
         if: always()
         run: ls -1 dist/ci/ios-scan-tests || true

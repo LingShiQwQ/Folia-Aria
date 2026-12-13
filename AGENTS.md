@@ -26,7 +26,8 @@ npm run web:serve
 沿用所在模块的格式。Swift 和 overlay TypeScript 通常使用四空格缩进，类型用 PascalCase，函数和变量用 camelCase。注入上游的补丁与目标文件对齐。Web 构建包含 TypeScript 类型检查。
 
 - JavaScript 回归测试使用 Node 测试运行器，文件名采用 `*.test.mjs`。运行 `node --test test/seek.test.mjs` 检查拖动事件顺序和播放时钟。
-- Swift XCTest 位于 `ios/App/AppTests/*Tests.swift`。在 macOS 上按 `.github/workflows/device-ipa.yml` 的 `scan-tests` 步骤准备工程并运行目录扫描测试。触控手感、布局和实际出声时刻由负责人在真机确认。
+- Swift XCTest 位于 `ios/App/AppTests/*Tests.swift`。推送到 `master` 或 `codex/device-ipa-handoff` 会触发 `device-ipa.yml`，构建 Web 并运行目录扫描和系统播放进度单测，通过后打包 Sonnet IPA。
+- 需要排查交互问题时，在 Actions 手动运行「iOS 模拟器验收」。触控手感、布局和实际出声时刻由负责人在真机确认。
 
 ## 提交与拉取请求
 

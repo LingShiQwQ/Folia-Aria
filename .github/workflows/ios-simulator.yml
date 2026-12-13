@@ -11,8 +11,6 @@ on:
         required: false
         default: 'macos-15'
         type: string
-  push:
-    branches: [master]
 
 env:
   UPSTREAM_SHA: a82d000d077e4731427bff895db5dc6b3c3c8c7b
