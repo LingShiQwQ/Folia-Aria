@@ -1,0 +1,12 @@
+html[data-folia-ios-layout='sonnet'] {
+    --folia-ios-safe-top: env(safe-area-inset-top, 0px);
+    --folia-ios-safe-bottom: env(safe-area-inset-bottom, 0px);
+    --folia-ios-safe-left: env(safe-area-inset-left, 0px);
+    --folia-ios-safe-right: env(safe-area-inset-right, 0px);
+    /* 安全区之外再留的视觉边距：内容层不再贴着屏幕边，歌词背景仍可铺满。 */
+    --folia-ios-edge: 12px;
+    --folia-ios-top: calc(var(--folia-ios-safe-top) + var(--folia-ios-edge));
+    --folia-ios-bottom: calc(var(--folia-ios-safe-bottom) + var(--folia-ios-edge));
+    --folia-ios-left: calc(var(--folia-ios-safe-left) + var(--folia-ios-edge));
+    --folia-ios-right: calc(var(--folia-ios-safe-right) + var(--folia-ios-edge));
+}

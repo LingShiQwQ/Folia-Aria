@@ -1,0 +1,54 @@
+/* 底部播放胶囊：整宽的悬停命中层不再吃掉列表点击，可见胶囊自己收事件。
+   （Sonnet androidPhoneFit.css 第 184 行同一条；iOS 一律当触屏处理，不看 hover。） */
+html[data-folia-ios-layout='sonnet'] [data-folia-player-bar-hitbox-host='true'] {
+    pointer-events: none !important;
+}
+
+html[data-folia-ios-layout='sonnet'] [data-folia-player-bar-hitbox-host='true'] [data-ponder='player-bar'] {
+    pointer-events: auto !important;
+}
+
+/* 保留用户拖动产生的 bottom，只补足原始底距与安全区之间的差值。 */
+html[data-folia-ios-layout='sonnet'] {
+    --ios-bar-lift: max(0px, calc(var(--folia-ios-safe-bottom) + 8px - 32px));
+}
+
+html[data-folia-ios-layout='sonnet'][data-bottom-layout='compact'] {
+    --ios-bar-lift: max(0px, calc(var(--folia-ios-safe-bottom) + 8px - 16px));
+}
+
+html[data-folia-ios-layout='sonnet'] [data-folia-player-bar-layer='position'],
+html[data-folia-ios-layout='sonnet'] .dock-companion.is-docked {
+    margin-bottom: var(--ios-bar-lift);
+}
+
+/* 匹配等待时在胶囊内显示细线，保留原提示文本供辅助技术读取。 */
+html[data-folia-ios-layout='sonnet']:not([data-capsule='none']):has([data-ponder='player-bar']) [data-ios-status='matching'] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+}
+
+html[data-folia-ios-layout='sonnet']:has([data-ios-status='matching']) [data-ponder='player-bar']::after {
+    content: '';
+    position: absolute;
+    pointer-events: none;
+    inset: 1px 32% auto;
+    height: 3px;
+    border-radius: 3px;
+    background: var(--text-accent, #76bcff);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    html[data-folia-ios-layout='sonnet']:has([data-ios-status='matching']) [data-ponder='player-bar']::after {
+        animation: ios-matching 1.2s ease-in-out infinite alternate;
+    }
+}
+
+@keyframes ios-matching {
+    from { transform: translateX(-50%); }
+    to { transform: translateX(50%); }
+}

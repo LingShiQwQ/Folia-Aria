@@ -1,0 +1,71 @@
+/* 次级标签行与目录页玻璃头的水平边距。顶部避让由共享控件样式处理。 */
+html[data-folia-ios-layout='sonnet'] [data-folia-home-header='true'] {
+    top: var(--folia-ios-edge);
+    padding-left: var(--folia-ios-left) !important;
+    padding-right: var(--folia-ios-right) !important;
+}
+
+html[data-folia-ios-layout='sonnet'] [data-folia-gridmap-header='true'] {
+    padding-left: var(--folia-ios-left) !important;
+    padding-right: var(--folia-ios-right) !important;
+}
+
+/* 右下角墙面工具：从贴边改成安全区 + 边距，顶部预留跟着首页控制条一起加高。 */
+html[data-folia-ios-layout='sonnet'] .lattice-tools:not(.is-docked) {
+    right: var(--folia-ios-right) !important;
+    bottom: var(--folia-ios-bottom) !important;
+    --wall-tools-bottom: var(--folia-ios-bottom);
+    --wall-tools-top-reserve: calc(48px + var(--folia-ios-top));
+}
+
+/* 窄屏档（竖屏 iPhone、Split View / Slide Over）：面板收进安全区并自己滚动，
+   字号与封面高度保持上游密度。 */
+@media (max-width: 700px) {
+    /* 侧切面板（专辑 / 目录 / 艺人）：面板自己是唯一滚动区，
+       底部留出可见胶囊的位置（上游 bottom 已按胶囊高度算好）。 */
+    html[data-folia-ios-layout='sonnet'] [data-folia-cut-in-panel='true'] {
+        top: var(--folia-ios-top);
+        left: var(--folia-ios-left) !important;
+        width: min(320px, calc(100vw - var(--folia-ios-left) - var(--folia-ios-right))) !important;
+        padding: 14px !important;
+        overflow-y: auto !important;
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    /* 内层滚动区放开：滚动交给面板本身，两层滚动在 iOS 上会互相抢手势。 */
+    html[data-folia-ios-layout='sonnet'] [data-folia-cut-in-scroll='true'] {
+        flex: none !important;
+        min-height: 0;
+        overflow: visible !important;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-folia-cut-in-actions='true'] {
+        flex: none !important;
+    }
+}
+
+/* 保留虚拟列表的 44px 行高，字号变化不参与滚动位置计算。 */
+@media (max-width: 700px), (max-height: 520px) {
+    html[data-folia-ios-layout='sonnet'] [data-bravais-list] {
+        padding-inline: 16px;
+        gap: 7px;
+    }
+
+    html[data-folia-ios-layout='sonnet'] .bravais-list-text strong {
+        font-size: 15px;
+        line-height: 19px;
+    }
+
+    html[data-folia-ios-layout='sonnet'] :is(.bravais-list-badge, .bravais-list-text small, .bravais-list-time) {
+        font-size: 12px;
+        line-height: 16px;
+    }
+}
+
+/* 窄屏面板已经提供返回按钮，避免透出墙面上的第二个箭头。 */
+@media (max-width: 520px) {
+    html[data-folia-ios-layout='sonnet'] .bravais-root:has([data-bravais-list]) .lattice-back.is-concealed {
+        visibility: hidden;
+    }
+}

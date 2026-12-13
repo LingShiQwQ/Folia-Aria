@@ -1,0 +1,43 @@
+/* 弹层遮罩覆盖整屏，按钮行留出顶部空间，面板高度按动态视口算，
+   横屏矮机上也保证底部按钮在可视区内。vh 兜底，dvh 覆盖。 */
+html[data-folia-ios-layout='sonnet'] [data-folia-sheet='true'] {
+    padding: 16px var(--folia-ios-right) var(--folia-ios-bottom) var(--folia-ios-left);
+}
+
+html[data-folia-ios-layout='sonnet'] [data-folia-sheet='true'] .st-window {
+    max-height: calc(100vh - 16px - var(--folia-ios-bottom));
+    max-height: calc(100dvh - 16px - var(--folia-ios-bottom));
+}
+
+html[data-folia-ios-layout='sonnet'] [data-folia-sheet='true'] .st-window > header {
+    padding-top: max(12px, calc(var(--folia-ios-safe-top) - 12px));
+}
+
+/* 紧凑档底距 16px，展开和快捷操作时为第二行留出空间。 */
+html[data-folia-ios-layout='sonnet'] [data-ios-notices] {
+    top: auto;
+    bottom: calc(120px + var(--ios-bar-lift));
+    padding-inline: var(--folia-ios-left) var(--folia-ios-right);
+    max-height: calc(100dvh - var(--folia-ios-top) - 160px);
+}
+
+html[data-folia-ios-layout='sonnet'][data-bottom-layout='compact'] [data-ios-notices] {
+    bottom: calc(84px + var(--ios-bar-lift));
+}
+
+html[data-folia-ios-layout='sonnet']:is([data-capsule='expanded'], [data-capsule='quick']) [data-ios-notices] {
+    bottom: calc(164px + var(--ios-bar-lift));
+}
+
+html[data-folia-ios-layout='sonnet'][data-capsule='none'] [data-ios-notices] {
+    bottom: var(--folia-ios-bottom);
+}
+
+html[data-folia-ios-layout='sonnet'] [data-ios-notices]:has([data-ios-status='error']) {
+    top: var(--folia-ios-top);
+    bottom: auto;
+}
+
+html[data-folia-ios-layout='sonnet'] [data-ios-status='matching'] {
+    pointer-events: none;
+}

@@ -24,7 +24,7 @@ const noSync = process.argv.includes('--no-sync');
 const fixtureMode = process.env.VITE_FOLIA_FIXTURE ?? '1';
 const iosAudio = process.env.FOLIA_IOS_AUDIO ?? 'native';
 if (iosAudio !== 'native' && iosAudio !== 'web') throw new Error('FOLIA_IOS_AUDIO 只接受 native 或 web');
-// 两种布局共用上游曲库和播放舞台，Sonnet 预览另加移动密度与安全区样式。
+// 两种布局共用上游曲库和播放舞台，Sonnet另加移动密度与安全区样式。
 // 只影响构建产物，运行时由 VITE_FOLIA_IOS_LAYOUT 决定。
 const iosLayout = (process.env.FOLIA_IOS_LAYOUT ?? 'sonnet').trim().toLowerCase();
 if (iosLayout !== 'upstream' && iosLayout !== 'sonnet') {
@@ -98,10 +98,10 @@ entry = stripMarkerBlock(entry, AUDIO_MARKER);
 entry = stripMarkerBlock(entry, SONNET_MARKER);
 entry = stripMarkerBlock(entry, LIFECYCLE_MARKER);
 const patch = `\n// ${HARNESS_MARKER}:begin 第三步验收调试台，只在 VITE_FOLIA_FIXTURE=1 时装载。\nif (import.meta.env.VITE_FOLIA_FIXTURE === '1') {\n    // 首启会弹版本更新、播放入口选择、凝彩引导，都会挡住舞台：在 bootstrap 求值前标记为已看过。\n    localStorage.setItem('folia_last_seen_guide_version', '0.8.2');\n    localStorage.setItem('folia_last_seen_ponder_onboarding_version', '0.8.2');\n    localStorage.setItem('playback_entry_view_chosen', 'true');\n    localStorage.setItem('playback_entry_view', 'player');\n    localStorage.setItem('library_suite_prompt_seen', 'true');\n    localStorage.setItem('folia_local_folder_access_checked', 'true');\n    localStorage.setItem('visualizer_mode', 'classic');\n    void import('./debug/foliaIosHarness').then((m) => m.installFoliaDebugHarness());\n}\n// ${HARNESS_MARKER}:end\n` + `\n// ${AUDIO_MARKER}:begin iOS 系统音频桥：检测到原生插件才装载，浏览器里零影响。\nif ((window as unknown as { Capacitor?: { Plugins?: Record<string, unknown> } }).Capacitor?.Plugins?.FoliaAudio) {\n    void import('./services/iosAudioBridge').then((m) => m.installIosAudioBridge());\n}\n// ${AUDIO_MARKER}:end\n`;
-// Sonnet 预览样式块：只有 FOLIA_IOS_LAYOUT=sonnet 的构建才有这一段；CSS 静态导入排在
+// Sonnet样式块：只有 FOLIA_IOS_LAYOUT=sonnet 的构建才有这一段；CSS 静态导入排在
 // bootstrap 动态导入之前，标记在 React 挂载前写好。浏览器里可用 ?sonnet=1 自查样式。
 const sonnetPatch = sonnetLayout
-    ? `\n// ${SONNET_MARKER}:begin Sonnet 移动样式预览（构建参数 FOLIA_IOS_LAYOUT=sonnet）。\nimport './iosSonnet.css';\nif (import.meta.env.VITE_FOLIA_IOS_LAYOUT === 'sonnet' && (window.location.search.includes('sonnet=1') || (window as unknown as { Capacitor?: { getPlatform?: () => string } }).Capacitor?.getPlatform?.() === 'ios')) {\n    document.documentElement.dataset.foliaIosLayout = 'sonnet';\n}\n// ${SONNET_MARKER}:end\n`
+    ? `\n// ${SONNET_MARKER}:begin Sonnet 移动样式（构建参数 FOLIA_IOS_LAYOUT=sonnet）。\nimport './iosSonnet.css';\nif (import.meta.env.VITE_FOLIA_IOS_LAYOUT === 'sonnet' && (window.location.search.includes('sonnet=1') || (window as unknown as { Capacitor?: { getPlatform?: () => string } }).Capacitor?.getPlatform?.() === 'ios')) {\n    document.documentElement.dataset.foliaIosLayout = 'sonnet';\n}\n// ${SONNET_MARKER}:end\n`
     : '';
 const lifecyclePatch = `// ${LIFECYCLE_MARKER}:begin
 import './iosTopControls.css';
@@ -540,8 +540,25 @@ for (const name of ['iosMatchDialog.ts', 'iosMatchDialog.css', 'IosMatchExportNo
 }
 patchOnlineMatch(replaceMobileAnchor);
 
-if (sonnetLayout) fs.copyFileSync(path.join(REPO, 'overlay', 'iosSonnet.css'), path.join(REF, 'src', 'iosSonnet.css'));
-else fs.rmSync(path.join(REF, 'src', 'iosSonnet.css'), { force: true });
+if (sonnetLayout) {
+    for (const name of ['iosSonnet', 'iosBase', 'iosPlayer', 'iosLibrary', 'iosLandscape', 'iosDialogs']) {
+        fs.copyFileSync(path.join(REPO, 'overlay', name + '.css'), path.join(REF, 'src', name + '.css'));
+    }
+    // 几何计算与虚拟墙使用同一面板宽度，避免只拉伸 DOM 导致点击错位。
+    replaceMobileAnchor('src/library/suites/bravais/bravaisSeamTarget.ts',
+        'viewportWidth - BRAVAIS_PANEL_VIEWPORT_MARGIN',
+        "viewportWidth - (typeof document !== 'undefined' && document.documentElement.dataset.foliaIosLayout === 'sonnet' ? 24 : BRAVAIS_PANEL_VIEWPORT_MARGIN)");
+    replaceMobileAnchor('src/components/app/dialogs/AppDialogs.tsx',
+        '<div className="pointer-events-none fixed inset-x-0 top-[30px]',
+        '<div data-ios-notices className="pointer-events-none fixed inset-x-0 top-[30px]');
+    replaceMobileAnchor('src/types.ts', 'export interface StatusMessage {',
+        'export interface StatusMessage {\n  iosMatching?: boolean;');
+    replaceMobileAnchor('src/components/app/playback/start/useLibraryPlaybackController.ts',
+        "type: 'info', text: t('status.matchingLyricsAndCover')",
+        "type: 'info', iosMatching: true, text: t('status.matchingLyricsAndCover')");
+    replaceMobileAnchor('src/components/app/dialogs/StatusToast.tsx', 'ref={toastLayoutRef}',
+        'ref={toastLayoutRef} data-ios-status={toast.iosMatching ? "matching" : toast.type}');
+}
 function replaceMobileAnchor(file, before, after, count = 1) {
     const target = path.join(REF, file);
     const source = fs.readFileSync(target, 'utf8').replace(/\r\n/g, '\n');
@@ -996,7 +1013,7 @@ step('3/6 类型检查');
 }
 
 step('4/6 构建（ELECTRON=true 让 base 变相对路径）');
-console.log(`  移动样式布局: ${iosLayout}${sonnetLayout ? '（Sonnet 预览）' : ''}`);
+console.log(`  移动样式布局: ${iosLayout}`);
 run(NPM, ['run', 'build'], {
     cwd: REF,
     env: cleanEnv({ ELECTRON: 'true', VITE_FOLIA_FIXTURE: fixtureMode, VITE_FOLIA_IOS_LAYOUT: iosLayout, VITE_FOLIA_IOS_AUDIO: iosAudio }),
@@ -1022,7 +1039,7 @@ const fileCount = countFiles(OUT);
 const bytes = countBytes(OUT);
 console.log(`  app/web: ${fileCount} 个文件, ${(bytes / 1048576).toFixed(1)} MB`);
 
-// 校验：预览样式与它依赖的标记都进了产物。规则全部挂在 html[data-folia-ios-layout='sonnet'] 下，
+// 校验：移动样式与它依赖的标记都进了产物。规则全部挂在 html[data-folia-ios-layout='sonnet'] 下，
 // 少一个标记就是一条静默失效的规则，所以这里逐个查。
 function walkFiles(dir, base = dir, out = []) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -1034,7 +1051,11 @@ function walkFiles(dir, base = dir, out = []) {
 }
 if (sonnetLayout) {
     const tokens = {
-        previewCss: '--folia-ios-safe-top',
+        baseCss: '--folia-ios-safe-top',
+        playerCss: '--ios-bar-lift',
+        landscapeCss: '--ios-landscape-bar',
+        notices: 'data-ios-notices',
+        status: 'data-ios-status',
         rootMarkerAssign: 'foliaIosLayout',
         rootMarkerSelector: 'data-folia-ios-layout',
         playerHitbox: 'data-folia-player-bar-hitbox-host',
@@ -1056,9 +1077,9 @@ if (sonnetLayout) {
         }
     }
     const missing = Object.entries(hits).filter(([, ok]) => !ok).map(([key]) => key);
-    if (missing.length) throw new Error(`产物里缺少预览样式要用的标记: ${missing.join(', ')}`);
+    if (missing.length) throw new Error(`产物里缺少移动样式要用的标记: ${missing.join(', ')}`);
     layoutChecks = hits;
-    console.log(`  校验：预览 CSS 与全部 ${Object.keys(tokens).length} 个标记都在产物里 ✓`);
+    console.log(`  校验：移动 CSS 与全部 ${Object.keys(tokens).length} 个标记都在产物里 ✓`);
 }
 
 // 跳转计时必须进包：真机读数全靠它，静默失效等于这轮白跑。

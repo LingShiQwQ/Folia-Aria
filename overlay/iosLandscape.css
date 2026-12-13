@@ -1,0 +1,131 @@
+/* 矮屏档（横屏 iPhone、横屏 Split View）：压封面高度、收紧字号与留白，
+   保证面板最后一项和底部按钮都在可视区里。 */
+@media (max-height: 520px) {
+    html[data-folia-ios-layout='sonnet'] [data-folia-cut-in-cover='true'] {
+        height: 64px;
+        aspect-ratio: auto !important;
+        margin-bottom: 10px !important;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-folia-cut-in-actions='true'] {
+        padding-top: 8px;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-folia-cut-in-actions='true'] > * {
+        margin-top: 4px !important;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-folia-cut-in-actions='true'] > *:first-child {
+        margin-top: 0 !important;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-folia-cut-in-actions='true'] button {
+        padding: 6px 8px !important;
+        min-height: 40px;
+        font-size: 13px !important;
+        line-height: 1.25;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-folia-cut-in-actions='true'] button > svg {
+        width: 16px;
+        height: 16px;
+    }
+
+    /* 首页 3D 走马灯：上游 96px 的上下留白在横屏矮机上直接吃掉一屏。 */
+    html[data-folia-ios-layout='sonnet'] [data-grid3d-slider] {
+        padding-block: 20px !important;
+    }
+
+    /* 选择歌单弹层：行变密，最后一项和创建按钮在横屏也够得着。 */
+    html[data-folia-ios-layout='sonnet'] [data-playlist-picker-pane] button {
+        padding: 6px 10px !important;
+        font-size: 12px !important;
+        line-height: 1.3;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-playlist-picker-item] {
+        min-height: 44px !important;
+        padding: 6px 10px !important;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-playlist-picker-create] {
+        padding-top: 6px !important;
+        padding-bottom: 6px !important;
+        font-size: 12px !important;
+    }
+}
+
+/* 标题与数量、筛选与排序各占一行。可选控件缺席时不保留空列。 */
+@media (max-height: 520px) {
+    html[data-folia-ios-layout='sonnet'] [data-bravais-list] {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 42%);
+        grid-template-rows: auto auto auto minmax(44px, 1fr) auto;
+        gap: 4px 10px;
+        padding-top: 6px;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-bravais-list] > .bravais-seam-crumbs {
+        grid-area: 1 / 1 / 2 / -1;
+        margin-top: max(0px, calc(var(--ios-control-top) - 6px));
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-bravais-list] > .bravais-panel-title {
+        grid-area: 2 / 1;
+        font-size: 18px;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-bravais-list] > .bravais-seam-meta {
+        grid-area: 2 / 2;
+        align-self: center;
+        text-align: right;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-bravais-list] > :is(.bravais-seam-filter-field, .bravais-panel-tools) {
+        grid-area: 3 / 1 / 4 / -1;
+        min-width: 0;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-bravais-list]:has(.bravais-panel-tools) > .bravais-seam-filter-field {
+        grid-column: 1;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-bravais-list] > .bravais-seam-filter-field ~ .bravais-panel-tools {
+        grid-column: 2;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-bravais-list] > .bravais-panel-list {
+        grid-area: 4 / 1 / 5 / -1;
+        min-width: 0;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-bravais-list] > .bravais-seam-actions {
+        grid-area: 5 / 1 / 6 / -1;
+    }
+}
+
+/* 横屏下让播放条与列表同宽。右侧挂件使用上游的同一个定位变量。 */
+@media (max-height: 520px) and (orientation: landscape) {
+    html[data-folia-ios-layout='sonnet'][data-bottom-layout='compact'] {
+        --ios-landscape-bar: min(calc(420px + var(--folium-player-bar-extra, 0px)), calc(100vw - 2 * max(var(--folia-ios-left), var(--folia-ios-right))));
+        --dock-capsule-right: calc((100vw - var(--ios-landscape-bar)) / 2);
+    }
+
+    html[data-folia-ios-layout='sonnet'][data-bottom-layout='compact'] [data-folia-player-bar-layer='position']:has(.compact-capsule) {
+        max-width: calc(var(--ios-landscape-bar) + 24px);
+    }
+
+    /* 上游给播放条留了 120px。收起时只需 16px 底距、58px 高度、额外安全区和 10px 间隙。 */
+    html[data-folia-ios-layout='sonnet'][data-capsule='rest'] [data-bravais-list] {
+        height: calc(100% + max(0px, 36px - var(--ios-bar-lift)));
+    }
+
+    html[data-folia-ios-layout='sonnet'] .bravais-root .lattice-back {
+        left: max(24px, var(--folia-ios-left));
+    }
+}
