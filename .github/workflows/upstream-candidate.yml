@@ -53,4 +53,5 @@ jobs:
             node test/compat-browser.mjs --forced-web
           else
             node test/compat-browser.mjs
+            node test/compat-browser.mjs --netease
           fi

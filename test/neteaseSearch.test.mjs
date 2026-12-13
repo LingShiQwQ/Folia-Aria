@@ -19,3 +19,18 @@ test('NetEase search drops unrelated suggestions and retains alias and explicit 
     assert.deepEqual(rankNeteaseSongs(songs, '夜奔'), [songs[2]]);
     assert.equal(rankNeteaseSongs(songs, '晴天 RyaVocal')[0], songs[0]);
 });
+
+test('NetEase requires the requested song, not just its artist, album or a common word', () => {
+    const rows = [
+        { name: '群青', artists: [{ name: 'YOASOBI' }] },
+        { name: '其他歌', album: { name: '夜に駆ける' }, artists: [{ name: 'YOASOBI' }] },
+        { name: '夜に駆ける', artists: [{ name: 'Cover' }] },
+        songs[2],
+    ];
+    assert.deepEqual(rankNeteaseSongs(rows, '夜に駆ける ＹＯＡＳＯＢＩ'), [songs[2]]);
+    assert.deepEqual(rankNeteaseSongs(rows, 'YOASOBI'), [rows[0], rows[1], songs[2]]);
+    assert.deepEqual(rankNeteaseSongs(rows, '不存在的歌 YOASOBI'), []);
+    assert.deepEqual(rankNeteaseSongs(rows, '夜に駆ける YOASOBI', '夜に駆ける'), [songs[2]]);
+    assert.deepEqual(rankNeteaseSongs([{name:'Love Story'}, {name:'I Love You'}], 'I Love You'), [{name:'I Love You'}]);
+    assert.deepEqual(rankNeteaseSongs(rows, '   '), []);
+});

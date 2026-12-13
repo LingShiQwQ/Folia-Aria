@@ -10,6 +10,7 @@ const browser = await chromium.launch({
 });
 const base = 'http://127.0.0.1:5187/';
 const forceWeb = process.argv.includes('--forced-web');
+const netease = process.argv.includes('--netease');
 
 try {
     const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 430, height: 932 }, hasTouch: true, isMobile: true });
@@ -160,6 +161,26 @@ try {
         window.Capacitor = {
             getPlatform: () => 'ios',
             Plugins: {
+                CapacitorHttp: {
+                    get: async ({ url }) => {
+                        const { pathname, searchParams } = new URL(url);
+                        const ok = data => ({ status: 200, headers: {}, data: { code: 200, ...data } });
+                        if (pathname === '/api/search/get') {
+                            const song = (id, name, artist) => ({
+                                id, name, artists: [{ id, name: artist }], album: { id, name: 'THE BOOK' }, duration: 24000,
+                            });
+                            return ok({ result: { songs: searchParams.get('s') === '夜に駆ける YOASOBI' ? [
+                                song(1, '群青', 'YOASOBI'), song(2, '夜に駆ける', 'Cover'), song(3, '夜に駆ける', 'YOASOBI'),
+                            ] : [] } });
+                        }
+                        if (pathname === '/api/song/detail/') return ok({ songs: [] });
+                        if (pathname === '/api/song/lyric' && searchParams.get('id') === '3') {
+                            window.__matchReads.push(pathname);
+                            return ok({ lrc: { lyric: '[00:01.00]NetEase fixture\n[00:04.00]Second line' } });
+                        }
+                        throw new Error('Unexpected request ' + url);
+                    },
+                },
                 FoliaLocal: {
                     importFixture: async () => picked(),
                     pickAudio: async () => picked(),
@@ -329,16 +350,19 @@ try {
     await query.fill('folia-failure-0000');
     await submit.click();
     await lyrics.getByRole('alert').getByText('来源请求失败，请重试。').waitFor();
-    await query.fill('Folia Fixture');
+    if (netease) await lyrics.getByRole('button', { name: /网易云|NetEase|Netease/ }).first().click();
+    const keyword = netease ? '夜に駆ける YOASOBI' : 'Folia Fixture';
+    await query.fill(keyword);
     await submit.click();
     const candidate = lyrics.locator('[data-match-scroll] button').first();
     await candidate.waitFor();
-    assert.match(await candidate.innerText(), /Folia Fixture/);
+    assert.match(await candidate.innerText(), netease ? /夜に駆ける/ : /Folia Fixture/);
+    if (netease) assert.equal(await lyrics.locator('[data-match-scroll] button').count(), 1);
     await candidate.click();
     await lyrics.getByRole('button',{name:'返回搜索结果',exact:true}).waitFor();
     assert.equal(await lyrics.locator('[data-match-list]').isVisible(), false);
     await lyrics.getByRole('button',{name:'返回搜索结果',exact:true}).click();
-    assert.equal(await query.inputValue(), 'Folia Fixture');
+    assert.equal(await query.inputValue(), keyword);
     await candidate.click();
     await page.setViewportSize({width:1024,height:690});
     await lyrics.locator('[data-match-list]').waitFor({state:'visible'});
@@ -348,19 +372,24 @@ try {
     const apply = lyrics.getByRole('button',{name:'应用到此歌曲',exact:true});
     const applyBox = await apply.boundingBox();
     assert.ok(applyBox.height >= 44 && applyBox.y + applyBox.height <= 380);
-    await page.waitForFunction(() => window.__matchReads.includes('/v1/lyrics/get'));
+    await page.waitForFunction(path => window.__matchReads.includes(path), netease ? '/api/song/lyric' : '/v1/lyrics/get');
     const loadsBefore = await page.evaluate(() => window.__mockNativeAudio.calls.filter(row => row[0] === 'load').length);
     await apply.click();
     await lyrics.waitFor({state:'hidden'});
     await page.getByRole('button',{name:'重试 LRC 歌词'}).click();
     await page.getByText('LRC 歌词 · 已导出', {exact:true}).waitFor();
     const writes = await page.evaluate(() => window.__matchWrites.slice());
-    assert.deepEqual(writes.map(item => item.part), ['metadata','lyrics','lyrics']);
+    assert.deepEqual(writes.map(item => item.part), netease
+        ? ['metadata','lyrics','cover','lyrics'] : ['metadata','lyrics','lyrics']);
+    if (netease) {
+        assert.equal(writes[2].removeCover, true);
+        assert.match(writes.at(-1).lyrics, /NetEase fixture/);
+    }
     assert.match(writes.at(-1).lyrics,/\[00:/);
     assert.equal(await page.evaluate(() => window.__mockNativeAudio.calls.filter(row => row[0] === 'load').length), loadsBefore);
     assert.equal(await query.count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.style.overflow), '');
-    console.log('AMLL fixture: default focus, failure/empty states, phone back/preview, tablet columns, clamped footer, and LRC-only retry');
+    console.log(netease ? 'NetEase search, preview and LRC retry passed' : 'AMLL preview and LRC retry passed');
 
     const goal = await page.evaluate(() => {
         const mock = window.__mockNativeAudio;
@@ -394,7 +423,7 @@ try {
     await page.reload();
     await page.waitForFunction(() => !!window.__foliaIosPlayLocal);
     const saved = await persistedLyrics();
-    assert.equal(saved.matchedLyricsSource,'amll');
+    assert.equal(saved.matchedLyricsSource, netease ? 'netease' : 'amll');
     assert.ok(saved.matchedLyrics.lines.length);
     assert.equal(saved.nativeAudioRef, 'm2-sync.wav');
     console.log('Reload finds the match under the same local track ID with the original audio reference');

@@ -1,6 +1,7 @@
 import { iosPlugin } from './iosRuntime.ts';
 import type { Artist, LyricProviderSource, SongResult } from '../types';
-import type { LyricSourceAccess } from '../utils/lyrics/lyricSources';
+import type { LyricSourceAccess, LyricMatchSearchTarget } from '../utils/lyrics/lyricSources';
+import { buildLyricSearchQuery, normalizeSongTitleForLyricSearch } from '../utils/lyrics/searchQuery';
 import { parseLyricsAsync } from '../utils/lyrics/workerClient';
 import { rankNeteaseSongs } from './neteaseSearch';
 
@@ -13,7 +14,7 @@ export function manualMatchAccess(source: LyricProviderSource, access: LyricSour
     if (!isIosMatchProvider(source) || !iosPlugin('FoliaLocal') || !iosPlugin<HttpBridge>('CapacitorHttp')?.get) return access;
     return {
         ...access,
-        search: (query, limit) => searchIosProvider(source, query, limit),
+        search: (query, limit, target) => searchIosProvider(source, query, limit, target),
         fetch: song => fetchIosProviderLyrics(source, song),
     };
 }
@@ -49,8 +50,9 @@ async function query<T extends { code: number }>(source: Source, path: string, p
 interface NeteaseSong { id: number; name: string; artists: Artist[]; album: { id: number; name: string; picUrl?: string }; duration: number }
 interface QqSong { songid: number; songmid: string; songname: string; singer: Artist[]; albummid: string; albumname: string; interval: number }
 
-export async function searchIosProvider(source: Source, text: string, limit: number): Promise<SongResult[]> {
+export async function searchIosProvider(source: Source, text: string, limit: number, target?: LyricMatchSearchTarget): Promise<SongResult[]> {
     const search = text.trim().replace(/\s+-\s+/g, ' ');
+    if (!search || limit <= 0) return [];
     if (source === 'qq') {
         const reply = await query<{ code: number; data: { song: { list: QqSong[] } } }>('qq', 'soso/fcgi-bin/client_search_cp',
             { w: search, n: String(limit), p: '1', format: 'json' });
@@ -61,10 +63,18 @@ export async function searchIosProvider(source: Source, text: string, limit: num
             sourceRef: { kind: 'online', providerId: 'qq', mediaId: row.songmid, providerData: { songId: row.songid } },
         }));
     }
-    const reply = await query<{ code: number; result: { songs?: NeteaseSong[]; songCount?: number } }>('netease', 'api/search/get',
-        { s: search, limit: String(limit), type: '1', offset: '0' });
-    if (!Array.isArray(reply.result?.songs) && reply.result?.songCount !== 0) throw new Error('Invalid NetEase search response');
-    const rows = rankNeteaseSongs(reply.result.songs ?? [], search);
+    const preset = target && text.trim() === buildLyricSearchQuery(target.title, target.artist, target.album) ? target : null;
+    const title = preset ? normalizeSongTitleForLyricSearch(preset.title, preset.artist) : '';
+    const core = title ? [title, preset?.artist?.trim()].filter(Boolean).join(' ') : search;
+    const find = async (keyword: string) => {
+        const reply = await query<{ code: number; result: { songs?: NeteaseSong[]; songCount?: number } }>('netease', 'api/search/get',
+            { s: keyword, limit: String(Math.max(50, limit)), type: '1', offset: '0' });
+        if (!Array.isArray(reply.result?.songs) && reply.result?.songCount !== 0) throw new Error('Invalid NetEase search response');
+        return rankNeteaseSongs(reply.result.songs ?? [], core, title).slice(0, limit);
+    };
+    // Keep the album in the first request for disambiguation. Never shorten a typed query.
+    let rows = await find(search);
+    if (!rows.length && preset?.album?.trim() && core !== search) rows = await find(core);
     if (!rows.length) return [];
     // Search often omits artwork. Fetch the page of album covers in one request.
     const details = await query<{ code: number; songs: NeteaseSong[] }>('netease', 'api/song/detail/',
