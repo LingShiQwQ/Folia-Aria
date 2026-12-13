@@ -390,11 +390,9 @@ function patchMatchSearch(replace, lyricDir) {
     replace(sources, "import { calculateMatchScore } from './matchScore';",
         "import { calculateMatchScore } from './matchScore';\nimport { buildLyricSearchQuery } from './searchQuery';");
     replace(sources, "import { getOnlineMusicProvider } from '../../services/onlineMusic/providerRegistry';",
-        "import { getOnlineMusicProvider } from '../../services/onlineMusic/providerRegistry';\nimport { isIosNativeRuntime } from '../../services/iosLocalMusic';\nimport { fetchIosProviderLyrics, isIosMatchProvider, searchIosProvider } from '../../services/iosProviderMatch';");
+        "import { getOnlineMusicProvider } from '../../services/onlineMusic/providerRegistry';\nimport { isIosNativeRuntime } from '../../services/iosLocalMusic';\nimport { manualMatchAccess } from '../../services/iosProviderMatch';");
     replace(sources, 'export async function searchLyricsByMatchSource(', `export function getIosManualMatchAccess(source: LyricProviderSource): LyricSourceAccess {
-    const access = getLyricSourceAccess(source);
-    if (!isIosNativeRuntime() || !isIosMatchProvider(source)) return access;
-    return { ...access, search: (query, limit) => searchIosProvider(source, query, limit), fetch: song => fetchIosProviderLyrics(source, song) };
+    return manualMatchAccess(source, getLyricSourceAccess(source));
 }
 
 export async function searchLyricsByMatchSource(`);

@@ -1,3 +1,4 @@
+import { iosPlugin } from './iosRuntime.ts';
 // folia-ios: iOS 本地导入层。构建时由 scripts/build-web.mjs 复制到上游检出的
 // src/services/iosLocalMusic.ts，配合 localMusicService.ts 的原生分支使用。
 //
@@ -83,10 +84,7 @@ const LOG_PREFIX = '[folia-ios-local]';
 const LOG_LIMIT = 60;
 
 function nativePlugin(): FoliaLocalPlugin | null {
-    if (typeof window === 'undefined') return null;
-    const holder = (window as unknown as { Capacitor?: { Plugins?: Record<string, unknown> } }).Capacitor;
-    const plugin = holder?.Plugins?.FoliaLocal as FoliaLocalPlugin | undefined;
-    return plugin ?? null;
+    return iosPlugin<FoliaLocalPlugin>('FoliaLocal');
 }
 
 /** 只在真的注入过原生插件时成立；Windows 浏览器验证时由测试代码注入同名假插件。 */

@@ -10,6 +10,15 @@ import WebKit
 /// `autoRegisterPlugins == true` 时直接返回，永远注册不上。
 public class FoliaBridgeViewController: CAPBridgeViewController {
     private var navigationTrace: FoliaNavigationTrace?
+    private let updates = FoliaWebPackage.configured()
+
+    override open func instanceDescriptor() -> InstanceDescriptor {
+        let descriptor = super.instanceDescriptor()
+        if let location = try? updates?.launch() {
+            descriptor.appLocation = location
+        }
+        return descriptor
+    }
 
     override open func webViewConfiguration(for instanceConfiguration: InstanceConfiguration) -> WKWebViewConfiguration {
         let configuration = super.webViewConfiguration(for: instanceConfiguration)
@@ -19,6 +28,10 @@ public class FoliaBridgeViewController: CAPBridgeViewController {
 
     override open func capacitorDidLoad() {
         super.capacitorDidLoad()
+        if let updates, let bridge, let webView {
+            let handler = FoliaWebReady(updates, origin: bridge.config.serverURL)
+            webView.configuration.userContentController.add(handler, name: "foliaReady")
+        }
         bridge?.registerPluginInstance(FoliaLocalPlugin())
         bridge?.registerPluginInstance(FoliaAudioPlugin())
         if let webView, let delegate = webView.navigationDelegate {
@@ -31,6 +44,32 @@ public class FoliaBridgeViewController: CAPBridgeViewController {
     override open func didReceiveMemoryWarning() {
         super.didReceiveMemoryWarning()
         NSLog("[folia-lifecycle] memory:warning pid=%d", ProcessInfo.processInfo.processIdentifier)
+    }
+}
+
+private final class FoliaWebReady: NSObject, WKScriptMessageHandler {
+    private let updates: FoliaWebPackage
+    private let origin: URL
+    private var mounted = false
+
+    init(_ updates: FoliaWebPackage, origin: URL) {
+        self.updates = updates
+        self.origin = origin
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard !mounted, message.frameInfo.isMainFrame, message.body as? String == "mounted",
+              let url = message.frameInfo.request.url, url.scheme == origin.scheme,
+              url.host == origin.host, url.port == origin.port else { return }
+        mounted = true
+        DispatchQueue.global(qos: .utility).async { [updates] in
+            do {
+                try updates.confirm()
+                try updates.importFromDocuments()
+            } catch {
+                NSLog("[folia-web] Update rejected: %@", error.localizedDescription)
+            }
+        }
     }
 }
 

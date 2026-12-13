@@ -47,6 +47,10 @@ app="$work/build/Build/Products/Release-iphoneos/App.app"
 platform="$(/usr/libexec/PlistBuddy -c 'Print :DTPlatformName' "$app/Info.plist")"
 [[ "$platform" == iphoneos ]]
 test -s "$app/public/index.html"
+if [[ -n "${FOLIA_WEB_PUBLIC_KEY:-}" ]]; then
+  [[ "$FOLIA_WEB_PUBLIC_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]] || exit 1
+  /usr/libexec/PlistBuddy -c "Add :FoliaWebPublicKey string $FOLIA_WEB_PUBLIC_KEY" "$app/Info.plist"
+fi
 bundled_build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")"
 echo "包内构建号: $bundled_build"
 mkdir "$work/Payload"

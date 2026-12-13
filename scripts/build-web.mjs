@@ -8,10 +8,17 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { patchNativeAudio } from './patch-native-audio.mjs';
 import { patchOnlineMatch } from './patch-online-match.mjs';
+import { installBuiltins } from './ios-folium.mjs';
+import { webDigest } from './sign-web.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REF = process.env.FOLIA_WEB_REF || 'D:\\Data\\Projects\\folia-web-reference';
 const PINNED_SHA = 'a82d000d077e4731427bff895db5dc6b3c3c8c7b';
+const candidate = process.argv.includes('--candidate');
+const expectedSha = candidate ? process.env.FOLIA_CANDIDATE_SHA : PINNED_SHA;
+if (candidate && (!process.argv.includes('--no-sync') || !/^[a-f0-9]{40}$/.test(expectedSha ?? ''))) {
+    throw new Error('候选构建需要 --no-sync 与完整 FOLIA_CANDIDATE_SHA');
+}
 const HARNESS_MARKER = 'folia-ios-debug-harness';
 const AUDIO_MARKER = 'folia-ios-audio';
 const SONNET_MARKER = 'folia-ios-sonnet';
@@ -19,7 +26,7 @@ const LIFECYCLE_MARKER = 'folia-ios-lifecycle';
 // Sonnet 移动样式参照提交（Folia-CE/folia-sonnet），写进构建证据里方便回溯。
 const SONNET_SHA = '7bc025c19827cf8f8683cb6ec27b56c8b5639a47';
 const DIST = path.join(REF, 'dist');
-const OUT = path.join(REPO, 'app', 'web');
+const OUT = candidate ? path.join(REPO, 'dist', 'candidate') : path.join(REPO, 'app', 'web');
 const noSync = process.argv.includes('--no-sync');
 const fixtureMode = process.env.VITE_FOLIA_FIXTURE ?? '1';
 const iosAudio = process.env.FOLIA_IOS_AUDIO ?? 'native';
@@ -56,7 +63,7 @@ if (!fs.existsSync(REF)) throw new Error(`找不到上游检出 ${REF}`);
 
 step('1/6 核对锁定提交');
 const head = git(['rev-parse', 'HEAD']);
-if (head !== PINNED_SHA) throw new Error(`上游检出 HEAD=${head}，与锁定的 ${PINNED_SHA} 不一致`);
+if (head !== expectedSha) throw new Error(`上游检出 HEAD=${head}，与指定的 ${expectedSha} 不一致`);
 // 补丁全部从干净检出重建：先把上次构建留下的跟踪文件改动还原，避免换布局时
 // 旧补丁文本还在文件里导致重复插入。src/debug 与拷贝进去的 overlay 文件是未跟踪的，
 // 每次构建都会重新写入。
@@ -97,14 +104,15 @@ entry = stripMarkerBlock(entry, HARNESS_MARKER);
 entry = stripMarkerBlock(entry, AUDIO_MARKER);
 entry = stripMarkerBlock(entry, SONNET_MARKER);
 entry = stripMarkerBlock(entry, LIFECYCLE_MARKER);
-const patch = `\n// ${HARNESS_MARKER}:begin 第三步验收调试台，只在 VITE_FOLIA_FIXTURE=1 时装载。\nif (import.meta.env.VITE_FOLIA_FIXTURE === '1') {\n    // 首启会弹版本更新、播放入口选择、凝彩引导，都会挡住舞台：在 bootstrap 求值前标记为已看过。\n    localStorage.setItem('folia_last_seen_guide_version', '0.8.2');\n    localStorage.setItem('folia_last_seen_ponder_onboarding_version', '0.8.2');\n    localStorage.setItem('playback_entry_view_chosen', 'true');\n    localStorage.setItem('playback_entry_view', 'player');\n    localStorage.setItem('library_suite_prompt_seen', 'true');\n    localStorage.setItem('folia_local_folder_access_checked', 'true');\n    localStorage.setItem('visualizer_mode', 'classic');\n    void import('./debug/foliaIosHarness').then((m) => m.installFoliaDebugHarness());\n}\n// ${HARNESS_MARKER}:end\n` + `\n// ${AUDIO_MARKER}:begin iOS 系统音频桥：检测到原生插件才装载，浏览器里零影响。\nif ((window as unknown as { Capacitor?: { Plugins?: Record<string, unknown> } }).Capacitor?.Plugins?.FoliaAudio) {\n    void import('./services/iosAudioBridge').then((m) => m.installIosAudioBridge());\n}\n// ${AUDIO_MARKER}:end\n`;
+const patch = `\n// ${HARNESS_MARKER}:begin 第三步验收调试台，只在 VITE_FOLIA_FIXTURE=1 时装载。\nif (import.meta.env.VITE_FOLIA_FIXTURE === '1') {\n    // 首启会弹版本更新、播放入口选择、凝彩引导，都会挡住舞台：在 bootstrap 求值前标记为已看过。\n    localStorage.setItem('folia_last_seen_guide_version', '0.8.2');\n    localStorage.setItem('folia_last_seen_ponder_onboarding_version', '0.8.2');\n    localStorage.setItem('playback_entry_view_chosen', 'true');\n    localStorage.setItem('playback_entry_view', 'player');\n    localStorage.setItem('library_suite_prompt_seen', 'true');\n    localStorage.setItem('folia_local_folder_access_checked', 'true');\n    localStorage.setItem('visualizer_mode', 'classic');\n    void import('./debug/foliaIosHarness').then((m) => m.installFoliaDebugHarness());\n}\n// ${HARNESS_MARKER}:end\n` + `\n// ${AUDIO_MARKER}:begin iOS 系统音频桥：检测到原生插件才装载，浏览器里零影响。\nif (iosPlugin('FoliaAudio')) {\n    void import('./services/iosAudioBridge').then((m) => m.installIosAudioBridge());\n}\n// ${AUDIO_MARKER}:end\n`;
 // Sonnet样式块：只有 FOLIA_IOS_LAYOUT=sonnet 的构建才有这一段；CSS 静态导入排在
 // bootstrap 动态导入之前，标记在 React 挂载前写好。浏览器里可用 ?sonnet=1 自查样式。
 const sonnetPatch = sonnetLayout
-    ? `\n// ${SONNET_MARKER}:begin Sonnet 移动样式（构建参数 FOLIA_IOS_LAYOUT=sonnet）。\nimport './iosSonnet.css';\nif (import.meta.env.VITE_FOLIA_IOS_LAYOUT === 'sonnet' && (window.location.search.includes('sonnet=1') || (window as unknown as { Capacitor?: { getPlatform?: () => string } }).Capacitor?.getPlatform?.() === 'ios')) {\n    document.documentElement.dataset.foliaIosLayout = 'sonnet';\n}\n// ${SONNET_MARKER}:end\n`
+    ? `\n// ${SONNET_MARKER}:begin Sonnet 移动样式（构建参数 FOLIA_IOS_LAYOUT=sonnet）。\nimport './iosSonnet.css';\nif (import.meta.env.VITE_FOLIA_IOS_LAYOUT === 'sonnet' && (window.location.search.includes('sonnet=1') || isIosPlatform())) {\n    document.documentElement.dataset.foliaIosLayout = 'sonnet';\n}\n// ${SONNET_MARKER}:end\n`
     : '';
 const lifecyclePatch = `// ${LIFECYCLE_MARKER}:begin
 import './iosTopControls.css';
+import { iosPlugin, isIosPlatform } from './services/iosRuntime';
 import { installIosLifecycleTrace, isIosNativeRuntime } from './services/iosLocalMusic';
 if (isIosNativeRuntime()) document.documentElement.dataset.foliaIos = 'true';
 installIosLifecycleTrace();
@@ -139,7 +147,7 @@ fs.copyFileSync(path.join(REPO, 'overlay', 'rangeSeek.ts'), path.join(REF, 'src'
 fs.copyFileSync(path.join(REPO, 'overlay', 'seekTrace.ts'), path.join(REF, 'src', 'services', 'seekTrace.ts'));
 fs.copyFileSync(path.join(REPO, 'overlay', 'iosTagMerge.ts'), path.join(REF, 'src', 'services', 'iosTagMerge.ts'));
 fs.copyFileSync(path.join(REPO, 'overlay', 'iosLibraryPersistence.ts'), path.join(REF, 'src', 'services', 'iosLibraryPersistence.ts'));
-for (const name of ['iosNativePlayback.ts', 'nativePlaybackClock.ts', 'iosQueueItems.ts']) {
+for (const name of ['iosLibraryImport.ts', 'iosRuntime.ts', 'iosNativePlayback.ts', 'nativePlaybackClock.ts', 'iosQueueItems.ts']) {
     fs.copyFileSync(path.join(REPO, 'overlay', name), path.join(REF, 'src', 'services', name));
 }
 fs.copyFileSync(path.join(REPO, 'overlay', 'lyricLineIndex.ts'), path.join(REF, 'src', 'utils', 'lyricLineIndex.ts'));
@@ -199,158 +207,12 @@ const SERVICE_EDITS = [
         position: 'after',
         addition: [
             '// folia-ios-native:begin iOS 本地导入依赖',
-            "import { isIosNativeRuntime, pickNativeAudio, pickNativeFolder, hasNativeFolderPicker, importNativeFixture, listNativeLibrary, buildNativeSong, refreshNativeTags, nativeLyricText, nativeAudioUrlForRef, nativeFileForRef, removeNativeTrack, noteNativeStep, traceIosLifecycle, type IosFolderImportOutcome } from './iosLocalMusic';",
-            "import { readLocalSong, readLocalSongs } from './repositories/localSongRepository';",
-            "import { mergeIosNativeSong, type NativeCoverUpdate } from './iosTagMerge';",
-            "import { saveIosImportRows, type IosImportRow } from './iosLibraryPersistence';",
+            "import { isIosNativeRuntime, removeNativeTrack, type IosFolderImportOutcome } from './iosLocalMusic';",
+            "import { readLocalSong } from './repositories/localSongRepository';",
+            "import { createIosLibraryImport, iosAudioUrlForSong, iosFileForSong } from './iosLibraryImport';",
+            'const { importIosNativeLibrary, rescanIosFolder } = createIosLibraryImport(extractMetadataFromFilename, notifyLocalMusicUpdated);',
+            'export { importIosNativeLibrary };',
             '// folia-ios-native:end',
-        ],
-    },
-    {
-        anchor: 'export async function importFolder(expectedRootName?: string): Promise<LocalSong[]> {',
-        position: 'before',
-        addition: [
-            '// folia-ios-native:begin iOS 导入与取回（整目录扫描 / 多选文件 + 沙盒副本 + Blob URL 喂 <audio>）',
-            'function describeIosWriteFailure(count: number, error: unknown): string {',
-            '    return `已写入 ${count} 首，其余曲目因批次保存失败未完成，请重试（${String(error)}）`;',
-            '}',
-            'async function rescanIosFolder(folder: string, report?: (message: string, failed: boolean) => void): Promise<LocalSong[]> {',
-            '    const songs = await readLocalSongs();',
-            '    const ids = new Set(songs.filter(song => song.folderName === folder && song.nativeAudioRef?.startsWith("shared/")).map(song => song.nativeAudioRef!.split("/")[1]));',
-            '    const updated: LocalSong[] = [];',
-            '    const failures: string[] = [];',
-            '    for (const id of ids) {',
-            '        try {',
-            '            updated.push(...await importIosNativeLibraryContents("picker", (message, failed) => {',
-            '                if (failed) failures.push(message);',
-            '                else report?.(message, false);',
-            '            }, id));',
-            '        } catch (error) { failures.push(folder + " (" + id + ") " + String(error)); }',
-            '    }',
-            '    const flat = songs.filter(row => row.folderName === folder && row.nativeAudioRef && !row.nativeAudioRef.startsWith("shared/"));',
-            '    if (flat.length > 0) {',
-            '        const files = await listNativeLibrary().catch(error => {',
-            '            failures.push("读取曲库文件状态失败 " + String(error));',
-            '            return [];',
-            '        });',
-            '        const byRef = new Map(files.map(file => [file.ref, file]));',
-            '        async function* rows(): AsyncGenerator<IosImportRow> {',
-            '            for (const prior of flat) {',
-            '                const file = prior.nativeAudioRef ? byRef.get(prior.nativeAudioRef) : undefined;',
-            '                const song = file ? { ...prior, fileSize: file.size, fileLastModified: file.modifiedAt * 1000 } : { ...prior };',
-            '                try {',
-            '                    const cover = await refreshNativeTags(song, extractMetadataFromFilename(song.fileName));',
-            '                    if (cover !== undefined) yield { song, prior, cover, shared: false };',
-            '                } catch (error) { failures.push("读取标签失败 " + song.fileName + " " + String(error)); }',
-            '            }',
-            '        }',
-            '        const { songs: committed, failure } = await saveIosImportRows(rows());',
-            '        updated.push(...committed);',
-            '        if (failure) failures.push(describeIosWriteFailure(committed.length, failure.error));',
-            '    }',
-            '    if (updated.length > 0) notifyLocalMusicUpdated();',
-            '    if (failures.length) {',
-            '        const text = "重扫遇到 " + failures.length + " 项错误：" + failures[0];',
-            '        if (report) report(text, true);',
-            '        else setStatusMessage({ type: "error", text });',
-            '    }',
-            '    return updated;',
-            '}',
-            '/**',
-            ' * 把原生侧选中的曲目写成 LocalSong 并存库。',
-            ' * 容器里有 pickFolder 时走整目录扫描（递归 + 同目录配对歌词 + 稳定 id），否则退回多选文件选择器。',
-            ' */',
-            'export async function importIosNativeLibrary(source: \'picker\' | \'fixture\' = \'picker\', report?: (message: string, failed: boolean) => void, sourceID?: string, onOutcome?: (result: IosFolderImportOutcome) => void): Promise<LocalSong[]> {',
-            '    return runLocalFolderMutation(() => importIosNativeLibraryContents(source, report, sourceID, onOutcome, true));',
-            '}',
-            'async function importIosNativeLibraryContents(source: "picker" | "fixture", report?: (message: string, failed: boolean) => void, sourceID?: string, onOutcome?: (result: IosFolderImportOutcome) => void, notify = false): Promise<LocalSong[]> {',
-            '    const folderMode = source !== \'fixture\' && hasNativeFolderPicker();',
-            '    const result = source === \'fixture\' ? await importNativeFixture() : folderMode ? await pickNativeFolder(sourceID) : await pickNativeAudio();',
-            '    if (result.cancelled) {',
-            '        onOutcome?.({ kind: "cancelled" });',
-            '        noteNativeStep(`${source}:用户在文件选择器里取消了`);',
-            '        return [];',
-            '    }',
-            '    if (result.tracks.length === 0) {',
-            '        onOutcome?.({ kind: "failed" });',
-            '        report?.(result.failures[0] ? `${result.failures[0].file}：${result.failures[0].error}` : folderMode ? "这个目录里没有能读的音频文件。" : "请选择音频文件，歌词可以和音频一起导入。", true);',
-            '        noteNativeStep(`${source}:没拿到可导入的音频`);',
-            '        return [];',
-            '    }',
-            '    traceIosLifecycle(`folder:index-start tracks=${result.tracks.length}`);',
-            '    const existing = await readLocalSongs();',
-            '    const byId = new Map(existing.map((song) => [song.id, song] as const));',
-            '    const knownRefs = new Set(existing.map((song) => song.nativeAudioRef).filter(Boolean));',
-            '    async function* rows(): AsyncGenerator<IosImportRow> {',
-            '        for (const track of result.tracks) {',
-            '            // 文件选择器路径没有相对路径，副本名相同就跳过；目录扫描的 id 由根目录+相对路径决定，必须走更新分支。',
-            '            const prior = track.relativePath ? byId.get(track.id) : undefined;',
-            '            if (!track.relativePath && knownRefs.has(track.ref)) {',
-            '                noteNativeStep(`${source}:跳过已导入的 ${track.fileName}`);',
-            '                continue;',
-            '            }',
-            '            const fallback = extractMetadataFromFilename(track.fileName);',
-            '            const fresh = buildNativeSong(track, fallback);',
-            '            if (track.lyricRef) {',
-            '                try {',
-            '                    const lyric = await nativeLyricText(track.lyricRef);',
-            '                    if (lyric) {',
-            '                        fresh.hasLocalLyrics = true;',
-            '                        fresh.localLyricsContent = lyric;',
-            '                        fresh.localLyricsOrigin = \'sidecar\';',
-            '                        noteNativeStep(`${source}:歌词 ${track.relativePath || track.fileName} ${lyric.length} 字符`);',
-            '                    }',
-            '                } catch (error) {',
-            '                    result.failures.push({ file: track.relativePath || track.fileName, error: `读取歌词失败：${String(error)}` });',
-            '                    fresh.nativeLyricRef = prior?.nativeLyricRef ?? fresh.nativeLyricRef;',
-            '                    fresh.hasLocalLyrics = prior?.hasLocalLyrics ?? false;',
-            '                    fresh.localLyricsContent = prior?.localLyricsContent;',
-            '                    fresh.localLyricsOrigin = prior?.localLyricsOrigin;',
-            '                }',
-            '            }',
-            '            const song = prior ? mergeIosNativeSong(prior, fresh) : fresh;',
-            '            let cover: NativeCoverUpdate | undefined;',
-            '            if (!track.tagsDeferred) {',
-            '                try { cover = await refreshNativeTags(song, fallback); }',
-            '                catch (error) { result.failures.push({ file: track.fileName, error: "读取标签失败：" + String(error) }); }',
-            '            }',
-            '            if (!track.relativePath) knownRefs.add(track.ref);',
-            '            yield { song, prior, cover, shared: Boolean(track.relativePath) };',
-            '        }',
-            '    }',
-            '    const { songs: changed, added, failure } = await saveIosImportRows(rows());',
-            '    const updated = changed.length - added;',
-            '    if (failure && changed.length === 0) onOutcome?.({ kind: "failed" });',
-            '    const snapshot = onOutcome && (!failure || changed.length > 0) ? readLocalSongs() : undefined;',
-            '    if (snapshot) onOutcome?.({ kind: "imported", snapshot });',
-            '    if (notify && changed.length > 0) notifyLocalMusicUpdated(snapshot);',
-            '    traceIosLifecycle(`folder:index-finish added=${added} updated=${updated} failures=${result.failures.length}`);',
-            '    noteNativeStep(`${source}:入库 新增 ${added} 首 / 更新 ${updated} 首`);',
-            '    const parts: string[] = [];',
-            '    if (failure) parts.push(describeIosWriteFailure(changed.length, failure.error));',
-            '    else {',
-            '        if (added) parts.push(`新增 ${added} 首`);',
-            '        if (updated) parts.push(`更新 ${updated} 首`);',
-            '    }',
-            '    if (!parts.length) parts.push("曲库没有变化");',
-            '    if (\'truncated\' in result && result.truncated) parts.push("音频超过单次上限，只导入了一部分");',
-            '    if (result.failures.length) parts.push(`${result.failures.length} 个文件失败：${result.failures[0].file} ${result.failures[0].error}`);',
-            '    if (report) report(parts.join("；"), Boolean(failure) || result.failures.length > 0);',
-            '    else if (failure) setStatusMessage({ type: "error", text: parts.join("；") });',
-            '    return changed;',
-            '}',
-            '',
-            'async function iosAudioUrlForSong(song: LocalSong): Promise<string | null> {',
-            '    if (!song.nativeAudioRef) return null;',
-            '    return nativeAudioUrlForRef(song.nativeAudioRef, song.mimeType);',
-            '}',
-            '',
-            'async function iosFileForSong(song: LocalSong): Promise<File | null> {',
-            '    if (!song.nativeAudioRef) return null;',
-            '    return nativeFileForRef(song.nativeAudioRef, song.fileName, song.mimeType);',
-            '}',
-            '// folia-ios-native:end',
-            '',
         ],
     },
     {
@@ -400,21 +262,12 @@ const SERVICE_EDITS = [
         ],
     },
     {
-        anchor: 'export async function querySavedHandlePermission(handle: FileSystemDirectoryHandle, rootFolderName?: string): Promise<PermissionState | \'dead\'> {',
-        position: 'after',
+        anchor: '        const root = getRootFolderName(song);',
+        position: 'before',
         addition: [
-            '    // folia-ios-native:begin iOS 没有句柄权限可问，沙盒副本永远可读',
-            '    if (isIosNativeRuntime()) return \'granted\';',
-            '    // folia-ios-native:end',
-        ],
-    },
-    {
-        anchor: 'export async function probeLocalRootAccess(): Promise<Array<{ rootFolderName: string; songCount: number; access: LocalRootAccess }>> {',
-        position: 'after',
-        addition: [
-            '    // folia-ios-native:begin iOS 不保存目录句柄，没有根目录可探',
-            '    if (isIosNativeRuntime()) return [];',
-            '    // folia-ios-native:end',
+            '        // folia-ios-native:begin Only browser-backed rows have a FileSystemDirectoryHandle.',
+            '        if (song.nativeAudioRef) return;',
+            '        // folia-ios-native:end',
         ],
     },
     {
@@ -488,6 +341,7 @@ fs.writeFileSync(path.join(REF, progressBar),
     "import { markSeekRelease } from '../services/seekTrace';\n" +
     "import { isIosNativeRuntime } from '../services/iosLocalMusic';\n" + progressSource);
 patchNativeAudio(replaceMobileAnchor);
+installBuiltins(REF, replaceMobileAnchor, process.env.FOLIA_IOS_FOLIUM ?? 'off');
 
 // 查行索引（文档第 4(a) 节）：语义不变，每帧 O(log n)；原倒扫实现保留在
 // overlay/lyricLineIndex.ts 的 findLatestActiveLineIndexLinear 里作测试对照。
@@ -511,6 +365,13 @@ export const findLatestActiveLineIndex = (lines: LyricData['lines'], time: numbe
     findLatestActiveLineIndexIndexed(lines, time);
 // folia-ios-native:end`);
 
+for (const [file, names, relative] of [
+    ['src/components/app/backgroundThrottling/useBackgroundLyricHold.ts', 'observeIosVisibility', '../../../services'],
+    ['src/services/localLibraryAvailability.ts', 'iosPlugin', '.'],
+]) {
+    const target = path.join(REF, file);
+    fs.writeFileSync(target, `import { ${names} } from '${relative}/iosRuntime';\n` + fs.readFileSync(target, 'utf8'));
+}
 // iOS 后台 hold（文档第 4(b) 节）：上游只认 Electron 节流接口，iOS 上提前 return，
 // hold 永不生效。没有接口时改用页面可见性驱动同一个 store。
 replaceMobileAnchor('src/components/app/backgroundThrottling/useBackgroundLyricHold.ts',
@@ -520,20 +381,11 @@ replaceMobileAnchor('src/components/app/backgroundThrottling/useBackgroundLyricH
         }`,
 `        const electron = window.electron;
         if (!electron?.getBackgroundThrottlingState) {
-            // folia-ios-native:begin iOS 没有 Electron 节流接口：页面可见性直接驱动 hold。
-            // 退后台后桥按 250ms 时钟保活（进度条、舞台结束、mods 播放时间），渲染器按
-            // held 暂停绘制；回前台时 installIosNativePlaybackSync 已拉取新原生快照，
-            // hold 解除订阅会立即跑一帧把歌词定位到当前行。
-            const syncVisibility = () => {
-                setLyricHoldReason('background', document.visibilityState === 'hidden');
-            };
-            syncVisibility();
-            document.addEventListener('visibilitychange', syncVisibility);
+            const dispose = observeIosVisibility(hidden => setLyricHoldReason('background', hidden));
             return () => {
-                document.removeEventListener('visibilitychange', syncVisibility);
+                dispose();
                 setLyricHoldReason('background', false);
             };
-            // folia-ios-native:end
         }`);
 for (const name of ['iosMatchDialog.ts', 'iosMatchDialog.css', 'IosMatchExportNotice.tsx']) {
     fs.copyFileSync(path.join(REPO, 'overlay', name), path.join(REF, 'src', 'components', 'modal', name));
@@ -544,6 +396,18 @@ if (sonnetLayout) {
     for (const name of ['iosSonnet', 'iosBase', 'iosPlayer', 'iosLibrary', 'iosLandscape', 'iosDialogs']) {
         fs.copyFileSync(path.join(REPO, 'overlay', name + '.css'), path.join(REF, 'src', name + '.css'));
     }
+    replaceMobileAnchor('src/library/suites/grid/home/DesktopGrid3DSurface.tsx',
+        '<div data-ponder={ponderControls} className="pointer-events-auto flex flex-wrap',
+        '<div data-ios-playlist-actions data-ponder={ponderControls} className="pointer-events-auto flex flex-wrap');
+    // 与 iosLibrary.css 的 --ios-edge-start 同步，长按拖动后仍保存相对位置。
+    const edge = 'src/components/app/scratchpad/ScratchpadEdge.tsx';
+    replaceMobileAnchor(edge, 'const span = window.innerHeight - EDGE_TOP_PX',
+        `const root = document.documentElement;
+    const edgeTop = root.dataset.foliaIosLayout === 'sonnet'
+        ? Math.max(96, (parseFloat(getComputedStyle(root).getPropertyValue('--folia-ios-safe-top')) || 0) + 64)
+        : EDGE_TOP_PX;
+    const span = window.innerHeight - edgeTop`);
+    replaceMobileAnchor(edge, 'clientY - EDGE_TOP_PX', 'clientY - edgeTop');
     // 几何计算与虚拟墙使用同一面板宽度，避免只拉伸 DOM 导致点击错位。
     replaceMobileAnchor('src/library/suites/bravais/bravaisSeamTarget.ts',
         'viewportWidth - BRAVAIS_PANEL_VIEWPORT_MARGIN',
@@ -569,38 +433,8 @@ function replaceMobileAnchor(file, before, after, count = 1) {
 const coverBinaryStore = 'src/services/localCoverBinaryStore.ts';
 replaceMobileAnchor('src/types/localCover.ts', "export type LocalCoverAssetBackend = 'electron' | 'opfs';",
     "export type LocalCoverAssetBackend = 'electron' | 'opfs' | 'ios';");
-replaceMobileAnchor(coverBinaryStore, "import { isBlob } from '../utils/blobGuards';",
-    "import { isBlob } from '../utils/blobGuards';\nimport { accessNativeCoverAsset, hasNativeCoverStorage, writeNativeCoverAsset } from './iosLocalMusic';");
-replaceMobileAnchor(coverBinaryStore, '  if (hasElectronBridge()) return false;',
-    '  if (hasElectronBridge() || hasNativeCoverStorage()) return false;');
-replaceMobileAnchor(coverBinaryStore, '  hasElectronBridge() || isLocalCoverWebRuntimeSupported()',
-    '  hasNativeCoverStorage() || hasElectronBridge() || isLocalCoverWebRuntimeSupported()');
-replaceMobileAnchor(coverBinaryStore, '  if (hasElectronBridge()) return window.electron!.hasLocalCoverAsset(assetId);',
-    "  if (hasNativeCoverStorage()) return (await accessNativeCoverAsset({ action: 'has', assetId })).exists === true;\n  if (hasElectronBridge()) return window.electron!.hasLocalCoverAsset(assetId);");
-replaceMobileAnchor(coverBinaryStore,
-    '  if (hasElectronBridge()) {\n    await window.electron!.saveLocalCoverAsset',
-    `  if (hasNativeCoverStorage()) {
-    const size = await writeNativeCoverAsset(assetId, value as Blob, mimeType);
-    return { backend: 'ios', size, mimeType };
-  }
-  if (hasElectronBridge()) {
-    await window.electron!.saveLocalCoverAsset`);
-replaceMobileAnchor(coverBinaryStore,
-    '  if (hasElectronBridge()) {\n    await window.electron!.removeLocalCoverAsset',
-    `  if (hasNativeCoverStorage()) {
-    await accessNativeCoverAsset({ action: 'remove', assetId });
-    return;
-  }
-  if (hasElectronBridge()) {
-    await window.electron!.removeLocalCoverAsset`);
-replaceMobileAnchor(coverBinaryStore,
-    '  if (hasElectronBridge()) {\n    await window.electron!.clearLocalCoverAssets',
-    `  if (hasNativeCoverStorage()) {
-    await accessNativeCoverAsset({ action: 'clear' });
-    return;
-  }
-  if (hasElectronBridge()) {
-    await window.electron!.clearLocalCoverAssets`);
+fs.copyFileSync(path.join(REF, coverBinaryStore), path.join(REF, 'src/services/localCoverBinaryStore.web.ts'));
+fs.copyFileSync(path.join(REPO, 'overlay/iosCoverStore.ts'), path.join(REF, coverBinaryStore));
 const coverAssetUrl = 'src/services/localCoverAssetUrl.ts';
 replaceMobileAnchor(coverAssetUrl, "import { getSizedCoverUrl } from '../utils/coverUrl';",
     "import { getSizedCoverUrl } from '../utils/coverUrl';\nimport { hasNativeCoverStorage } from './iosLocalMusic';");
@@ -627,7 +461,7 @@ replaceMobileAnchor(catalog, '      return updatedSong;\n    },\n  );',
 replaceMobileAnchor(catalog, '    return restored;\n  },\n);',
     '    return restored;\n  },\n).then(song => { exportIosMatch(song); return song; });');
 replaceMobileAnchor('src/services/localLibraryAvailability.ts', '  if (window.electron)',
-    '  if ((window as Window & { Capacitor?: { Plugins?: { FoliaLocal?: { pickAudio?: unknown } } } }).Capacitor?.Plugins?.FoliaLocal?.pickAudio) return { supported: true, reason: null };\n  if (window.electron)');
+    "  if (typeof iosPlugin<{ pickAudio?: unknown }>('FoliaLocal')?.pickAudio === 'function') return { supported: true, reason: null };\n  if (window.electron)");
 replaceMobileAnchor('src/services/localMusicService.ts',
     'export async function importFolder(expectedRootName?: string): Promise<LocalSong[]> {',
     'export async function importFolder(expectedRootName?: string, report?: (message: string, failed: boolean) => void, onIosOutcome?: (result: IosFolderImportOutcome) => void): Promise<LocalSong[]> {');
@@ -804,6 +638,8 @@ replaceMobileAnchor(bootstrap, "import { installNativeDragGuard } from './utils/
 replaceMobileAnchor(bootstrap, '        noteFoliumFirstScreenMounted();',
     `        if (isIosNativeRuntime()) {
             traceIosLifecycle('app:mounted');
+            (window as Window & { webkit?: { messageHandlers?: { foliaReady?: { postMessage(value: string): void } } } })
+                .webkit?.messageHandlers?.foliaReady?.postMessage('mounted');
         }
         noteFoliumFirstScreenMounted();`);
 
@@ -1006,6 +842,7 @@ step('3/6 类型检查');
     const mine = lines.filter(line => patchedSources.has(line.split('(')[0].replaceAll('\\', '/')));
     console.log(`  tsc 退出码 ${code}，共 ${lines.length} 行输出；本次改动相关 ${mine.length} 行`);
     for (const l of mine.slice(0, 20)) console.log(`    ${l}`);
+    if (candidate && code !== 0) throw new Error(lines.slice(0, 12).join('\n') || '候选版本类型检查失败');
     if (code !== 0 && mine.length > 0) throw new Error('iOS 补丁未通过类型检查');
     if (code !== 0 && mine.length === 0) console.log('    （基线本身有报错，与本次改动无关，前 5 行：）');
     if (code !== 0 && mine.length === 0) for (const l of lines.slice(0, 5)) console.log(`    ${l}`);
@@ -1021,7 +858,7 @@ run(NPM, ['run', 'build'], {
     maxBuffer: 64 * 1024 * 1024,
 });
 
-step('5/6 清理产物并拷进 app/web');
+step('5/6 清理产物并拷进 ' + OUT);
 const indexHtml = path.join(DIST, 'index.html');
 let html = fs.readFileSync(indexHtml, 'utf8');
 const swTag = html.match(/<script id="vite-plugin-pwa:register-sw"[^>]*><\/script>/);
@@ -1037,7 +874,7 @@ fs.rmSync(OUT, { recursive: true, force: true });
 fs.cpSync(DIST, OUT, { recursive: true });
 const fileCount = countFiles(OUT);
 const bytes = countBytes(OUT);
-console.log(`  app/web: ${fileCount} 个文件, ${(bytes / 1048576).toFixed(1)} MB`);
+console.log(`  ${OUT}: ${fileCount} 个文件, ${(bytes / 1048576).toFixed(1)} MB`);
 
 // 校验：移动样式与它依赖的标记都进了产物。规则全部挂在 html[data-folia-ios-layout='sonnet'] 下，
 // 少一个标记就是一条静默失效的规则，所以这里逐个查。
@@ -1098,7 +935,9 @@ console.log(`  校验：跳转计时 ${seekTokens.length} 个标记都在产物�
 
 const report = {
     builtAt: new Date().toISOString(),
-    upstreamSha: PINNED_SHA,
+    upstreamSha: head,
+    webDigest: webDigest(OUT),
+    folium: process.env.FOLIA_IOS_FOLIUM ?? 'off',
     upstreamDirty: git(['status', '--porcelain']).split('\n').filter(Boolean).map((l) => l.slice(0, 60)),
     env: { ELECTRON: 'true', VITE_FOLIA_FIXTURE: fixtureMode, VITE_FOLIA_IOS_LAYOUT: iosLayout, VITE_FOLIA_IOS_AUDIO: iosAudio },
     sonnetRef: SONNET_SHA,
@@ -1110,7 +949,7 @@ const report = {
     layoutChecks,
 };
 fs.mkdirSync(path.join(REPO, '.ai'), { recursive: true });
-fs.writeFileSync(path.join(REPO, '.ai', 'm3-web-build.json'), JSON.stringify(report, null, 2) + '\n', 'utf8');
+fs.writeFileSync(path.join(REPO, '.ai', candidate ? 'candidate-build.json' : 'm3-web-build.json'), JSON.stringify(report, null, 2) + '\n', 'utf8');
 
 step('6/6 cap sync ios');
 if (noSync) {

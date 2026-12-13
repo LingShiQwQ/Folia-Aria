@@ -332,8 +332,27 @@ final class FoliaNativePlayback {
                 self.fail("音频播放失败。\(failure?.localizedDescription ?? "")")
             }
         ]
-        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 5), queue: .main) { [weak self] _ in
-            guard let self, self.generation == generation, self.player.currentItem != nil else { return }
+        updateProgressObserver()
+    }
+
+    // Transport, end-of-item, and seek callbacks remain active without Web UI ticks.
+    private var backgrounded = false
+
+    func setBackgrounded(_ value: Bool) {
+        guard value != backgrounded else { return }
+        backgrounded = value
+        updateProgressObserver()
+    }
+
+    private func updateProgressObserver() {
+        if backgrounded {
+            removeProgressObserver()
+            return
+        }
+        guard timeObserver == nil, player.currentItem != nil else { return }
+        let generation = self.generation
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 2), queue: .main) { [weak self] _ in
+            guard let self, !self.backgrounded, self.generation == generation, self.player.currentItem != nil else { return }
             if let progress = self.firstProgress, self.pendingSeek == nil, self.player.timeControlStatus == .playing,
                self.position > progress.actual + 0.001 {
                 self.trace("first-progress", seek: progress.seek, at: self.position)
@@ -443,14 +462,17 @@ final class FoliaNativePlayback {
         controlObservation = nil
         endObservers.forEach { NotificationCenter.default.removeObserver($0) }
         endObservers.removeAll()
-        if let timeObserver {
-            player.removeTimeObserver(timeObserver)
-            self.timeObserver = nil
-        }
+        removeProgressObserver()
         player.pause()
         player.currentItem?.cancelPendingSeeks()
         player.replaceCurrentItem(with: nil)
         fileAccess = nil
         finishTransition()
+    }
+
+    private func removeProgressObserver() {
+        guard let timeObserver else { return }
+        player.removeTimeObserver(timeObserver)
+        self.timeObserver = nil
     }
 }

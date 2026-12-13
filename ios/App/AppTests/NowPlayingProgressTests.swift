@@ -1,6 +1,22 @@
 import XCTest
 
 final class NowPlayingProgressTests: XCTestCase {
+    func testSteadyPlaybackNeedsNoHeartbeatAndDriftIsCorrected() {
+        var progress = FoliaNowPlayingProgress()
+        func send(_ sequence: Int, at now: Double, position: Double, rate: Double = 1) -> FoliaNowPlayingProgress.Update? {
+            progress.update([
+                "generation": 1, "sequence": sequence, "state": rate == 0 ? "paused" : "playing",
+                "position": position, "rate": rate
+            ], at: now, metadataChanged: false)
+        }
+        XCTAssertNotNil(send(1, at: 0, position: 5))
+        XCTAssertNil(send(2, at: 1, position: 6))
+        XCTAssertNil(send(3, at: 180, position: 185.1))
+        XCTAssertEqual(send(4, at: 181, position: 184)?.elapsed, 184)
+        XCTAssertEqual(send(5, at: 181.1, position: 184.1, rate: 0)?.rate, 0)
+        XCTAssertNil(send(6, at: 190, position: 184.1, rate: 0))
+    }
+
     func testSeekUpdatesSkipThrottleAndIgnoreStaleEvents() {
         var progress = FoliaNowPlayingProgress()
         var writes: [FoliaNowPlayingProgress.Update] = []

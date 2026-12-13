@@ -12,6 +12,9 @@ struct FoliaNowPlayingProgress {
     private var seekSerial: Int?
     private var seekPhase: String?
     private var lastPublishedAt = -Double.infinity
+    private var lastElapsed = 0.0
+    private var lastRate = 0.0
+    private var lastDuration = 0.0
 
     mutating func update(_ snapshot: [String: Any], at now: Double, metadataChanged: Bool) -> Update? {
         guard let sequence = snapshot["sequence"] as? Int, sequence > lastSequence,
@@ -21,7 +24,14 @@ struct FoliaNowPlayingProgress {
         let serial = seek?["serial"] as? Int
         let phase = seek?["phase"] as? String
         let seekChanged = serial != seekSerial || phase != seekPhase
-        let shouldPublish = seekChanged || metadataChanged || item != generation || nextState != state || now - lastPublishedAt >= 1
+        let target = phase == "pending" ? seek?["target"] as? Double : nil
+        let elapsed = target ?? (snapshot["position"] as? Double ?? 0)
+        let rate = target == nil ? (snapshot["rate"] as? Double ?? 0) : 0
+        let duration = snapshot["duration"] as? Double ?? 0
+        // The system advances the lock-screen clock between transport events.
+        let drifted = lastPublishedAt.isFinite && abs(elapsed - (lastElapsed + (now - lastPublishedAt) * lastRate)) > 0.5
+        let shouldPublish = seekChanged || metadataChanged || item != generation || nextState != state
+            || rate != lastRate || duration != lastDuration || drifted
         lastSequence = sequence
         generation = item
         state = nextState
@@ -29,11 +39,9 @@ struct FoliaNowPlayingProgress {
         seekPhase = phase
         guard shouldPublish else { return nil }
         lastPublishedAt = now
-        let target = phase == "pending" ? seek?["target"] as? Double : nil
-        return Update(
-            elapsed: target ?? (snapshot["position"] as? Double ?? 0),
-            rate: target == nil ? (snapshot["rate"] as? Double ?? 0) : 0,
-            seekChanged: seekChanged
-        )
+        lastElapsed = elapsed
+        lastRate = rate
+        lastDuration = duration
+        return Update(elapsed: elapsed, rate: rate, seekChanged: seekChanged)
     }
 }

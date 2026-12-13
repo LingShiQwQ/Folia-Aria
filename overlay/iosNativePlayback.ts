@@ -1,3 +1,4 @@
+import { iosPlugin, nativeTransportEnabled, observeIosVisibility } from './iosRuntime.ts';
 import { useEffect, useRef } from 'react';
 import { getPlaybackSongKey } from '../utils/appPlaybackGuards';
 import { PlayerState, type LocalSong, type SongResult, type StageLoopMode } from '../types';
@@ -29,13 +30,7 @@ interface PlaybackPlugin {
 }
 
 function plugin(): PlaybackPlugin | null {
-    if (import.meta.env.VITE_FOLIA_IOS_AUDIO === 'web' || typeof window === 'undefined') return null;
-    const capacitor = (window as Window & { Capacitor?: {
-        getPlatform?: () => string;
-        Plugins?: { FoliaAudio?: PlaybackPlugin };
-    } }).Capacitor;
-    const audio = capacitor?.Plugins?.FoliaAudio;
-    return capacitor?.getPlatform?.() === 'ios' && typeof audio?.loadTrack === 'function' ? audio : null;
+    return nativeTransportEnabled() ? iosPlugin<PlaybackPlugin>('FoliaAudio') : null;
 }
 
 export function iosNativeAudioRef(song: LocalSong): string | null {
@@ -256,12 +251,11 @@ export function installIosNativePlaybackSync(): () => void {
             publish();
         });
     };
-    document.addEventListener('visibilitychange', refresh);
-    window.addEventListener('pageshow', refresh);
-    refresh();
+    const dispose = observeIosVisibility(hidden => { if (!hidden) refresh(); });
     return () => {
-        document.removeEventListener('visibilitychange', refresh);
-        window.removeEventListener('pageshow', refresh);
+        ++revision;
+        resyncing = false;
+        dispose();
     };
 }
 

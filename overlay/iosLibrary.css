@@ -69,3 +69,118 @@ html[data-folia-ios-layout='sonnet'] .lattice-tools:not(.is-docked) {
         visibility: hidden;
     }
 }
+
+/* Folia 歌单页的操作区参与排版，让走马灯按剩余空间测量。 */
+@media (max-width: 959px), (max-height: 520px) {
+    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-folia-home-header] {
+        position: relative;
+        top: auto;
+        flex: none;
+        padding-block: 4px 12px;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-folia-home-header] > div {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        padding-inline: 0;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-folia-home-header] > div > :first-child {
+        display: none;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-ios-playlist-actions] {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        width: min(316px, calc(100vw - 104px));
+        gap: 8px;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-ios-playlist-actions] button {
+        justify-content: center;
+        min-height: 44px;
+        height: auto;
+        padding: 6px;
+        gap: 4px;
+        font-size: 13px;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-ios-playlist-actions] span {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-grid3d-slider] {
+        flex: 1;
+        min-height: 0;
+        container: ios-folia-cards / size;
+        padding-block: 0;
+    }
+}
+
+/* 高度不足时只展示方形封面，歌单名称仍由下方的标题显示。
+   外层宽度保持不变，避免影响上游的滑动定位。 */
+@container ios-folia-cards (max-height: 354px) {
+    .theme-polaroid-card {
+        padding: 0;
+        border: 0;
+        background: transparent !important;
+        box-shadow: none !important;
+    }
+
+    .theme-polaroid-card > :first-child {
+        max-width: 74cqh;
+        margin: 0 auto;
+    }
+
+    .theme-polaroid-card > :nth-child(2) {
+        display: none;
+    }
+
+    [data-grid3d-index]:has(> .aspect-square) {
+        scale: .8;
+    }
+}
+
+@media (max-width: 359px) {
+    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-ios-playlist-actions] button {
+        font-size: 12px;
+        padding-inline: 3px;
+    }
+}
+
+@media (orientation: landscape) and (max-height: 520px) {
+    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-ponder-page-scope='grid-page'] {
+        flex-direction: row;
+        padding-left: max(48px, var(--folia-ios-safe-left));
+        padding-right: var(--folia-ios-safe-right);
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-ios-playlist-actions] {
+        width: 248px;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-folia-home-header] {
+        align-self: center;
+        max-height: 100%;
+        overflow-y: auto;
+        padding-inline: 8px !important;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-grid3d-slider] + div {
+        padding-block: 4px;
+        margin-bottom: 0;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-folia-home-header] + div {
+        min-width: 0;
+    }
+}
+
+/* 同时移动纸签和左缘热区，保持用户保存的相对位置。拖动换算见 ScratchpadEdge 补丁。 */
+html[data-folia-ios-layout='sonnet'] .scratchpad-edge {
+    --ios-edge-start: max(96px, calc(var(--folia-ios-safe-top) + 64px));
+    top: calc(var(--ios-edge-start) + var(--scratchpad-edge-position, 0) *
+        (100vh - var(--ios-edge-start) - 24px - var(--scratchpad-edge-height)));
+}

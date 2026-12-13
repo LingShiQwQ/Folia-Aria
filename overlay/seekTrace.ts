@@ -1,3 +1,4 @@
+import { iosPlugin } from './iosRuntime.ts';
 // 拖动进度后的音轨跳转计时（docs/移动端待解决问题.md 第 3 条）。
 //
 // 记录四个环节的相对时间，落在哪一环再决定怎么修：
@@ -116,7 +117,7 @@ function inventory(): string {
 }
 
 function pluginTrace(line: string): void {
-    const plugin = (window as unknown as { Capacitor?: { Plugins?: Record<string, unknown> } }).Capacitor?.Plugins?.FoliaAudio;
+    const plugin = iosPlugin<unknown>('FoliaAudio');
     const trace = (plugin as { trace?: (o: { line: string }) => Promise<unknown> } | undefined)?.trace;
     if (typeof trace === 'function') void trace.call(plugin, { line }).catch(() => undefined);
 }

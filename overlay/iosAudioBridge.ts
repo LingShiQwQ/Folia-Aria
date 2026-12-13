@@ -1,3 +1,4 @@
+import { iosPlugin } from './iosRuntime.ts';
 // iOS 系统音频桥：把上游播放状态推给原生锁屏信息，并把原生遥控命令灌回播放链路。
 //
 // 由 scripts/build-web.mjs 写进上游检出的 src/services/iosAudioBridge.ts，
@@ -30,7 +31,7 @@ import { readLocalSongs } from '../services/repositories/localSongRepository';
 import { installSeekTrace, markSeekCommit } from './seekTrace';
 import { traceIosLifecycle } from './iosLocalMusic';
 import {
-    acceptIosPlaybackSnapshot, getIosPlaybackPosition, hasIosNativePlayback,
+    acceptIosPlaybackSnapshot, getIosPlaybackPosition, isIosNativeSource,
     installIosNativePlaybackSync, IOS_SNAPSHOT_EVENT,
 } from './iosNativePlayback';
 import type { IosPlaybackSnapshot } from './nativePlaybackClock';
@@ -102,7 +103,7 @@ export function noteAudioStep(message: string): void {
 }
 
 export function nativeAudioPlugin(): NativeAudioPlugin | null {
-    const plugin = (window as unknown as { Capacitor?: { Plugins?: Record<string, unknown> } }).Capacitor?.Plugins?.FoliaAudio;
+    const plugin = iosPlugin<NativeAudioPlugin>('FoliaAudio');
     if (!plugin || typeof (plugin as NativeAudioPlugin).start !== 'function') return null;
     return plugin as NativeAudioPlugin;
 }
@@ -163,12 +164,27 @@ export async function pushNowPlaying(): Promise<Record<string, unknown>> {
 }
 
 export function startNowPlayingSync(intervalMs = 1000): () => void {
-    const timer = window.setInterval(() => {
-        const state = usePlaybackStore.getState();
-        if (!state.currentSong || hasIosNativePlayback()) return;
+    let timer: number | undefined;
+    const tick = () => {
         void pushNowPlaying().catch((error: unknown) => noteAudioStep(`锁屏信息更新失败 ${String(error)}`));
-    }, intervalMs);
-    return () => window.clearInterval(timer);
+    };
+    const reconcile = () => {
+        const { currentSong, audioSrc } = usePlaybackStore.getState();
+        if (!currentSong || isIosNativeSource(audioSrc)) {
+            if (timer !== undefined) window.clearInterval(timer);
+            timer = undefined;
+        } else if (timer === undefined) {
+            timer = window.setInterval(tick, intervalMs);
+        }
+    };
+    const unsubscribe = usePlaybackStore.subscribe((next, prev) => {
+        if (next.audioSrc !== prev.audioSrc || next.currentSong !== prev.currentSong) reconcile();
+    });
+    reconcile();
+    return () => {
+        unsubscribe();
+        window.clearInterval(timer);
+    };
 }
 
 /** 模拟锁屏/控制中心的遥控命令（模拟器里点不到控制面板，只能这样喂）。 */

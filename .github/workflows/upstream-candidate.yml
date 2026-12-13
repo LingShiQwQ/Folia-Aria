@@ -1,0 +1,56 @@
+name: 上游兼容性验收
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: folia-major 候选提交的完整 SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  candidate:
+    strategy:
+      fail-fast: false
+      matrix:
+        audio: [native, web]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      FOLIA_CANDIDATE_SHA: ${{ inputs.sha }}
+      FOLIA_IOS_FOLIUM: all
+      FOLIA_IOS_AUDIO: ${{ matrix.audio }}
+      VITE_FOLIA_FIXTURE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: 准备独立检出
+        run: |
+          [[ "$FOLIA_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          echo "FOLIA_WEB_REF=$RUNNER_TEMP/upstream" >> "$GITHUB_ENV"
+          git init "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/upstream" fetch --depth 1 https://github.com/chthollyphile/folia-major.git "$FOLIA_CANDIDATE_SHA"
+          git -C "$RUNNER_TEMP/upstream" checkout --detach FETCH_HEAD
+      - name: 构建和单元测试
+        run: |
+          npm ci
+          node --test test/*.test.mjs
+          npm --prefix "$FOLIA_WEB_REF" ci
+          node scripts/build-web.mjs --candidate --no-sync
+      - name: 模拟 iOS 桥接和 Folium 启动
+        run: |
+          npm install --no-save --package-lock=false playwright@1.56.1
+          npx playwright install --with-deps chromium
+          node scripts/serve-web.mjs --port 5187 --dir dist/candidate &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl --retry 10 --retry-connrefused -fsS http://127.0.0.1:5187/ -o /dev/null
+          if [[ "$FOLIA_IOS_AUDIO" == web ]]; then
+            node test/compat-browser.mjs --forced-web
+          else
+            node test/compat-browser.mjs
+          fi

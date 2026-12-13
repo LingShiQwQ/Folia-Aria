@@ -48,7 +48,7 @@ if (!fs.existsSync(pbxPath)) {
 fs.mkdirSync(testsDir, { recursive: true });
 fs.writeFileSync(path.join(testsDir, 'PlaybackLyricTests.swift'), swiftTest(), 'utf8');
 
-let pbx = fs.readFileSync(pbxPath, 'utf8');
+let pbx = fs.readFileSync(pbxPath, 'utf8').replaceAll('\r\n', '\n');
 if (pbx.includes(T.testsTarget)) {
     console.log('[info] AppTests 目标已存在，跳过工程改写');
 } else {
@@ -82,6 +82,8 @@ pbx = after(pbx, `\t\t\t\t${T.testBuildFile} /* PlaybackLyricTests.swift in Sour
 for (const { name, ref, build, source } of [
     { name: 'NowPlayingProgressTests.swift', ref: 'FA1300000000000000000005', build: 'FA1300000000000000000006' },
     { name: 'FoliaNowPlayingProgress.swift', ref: 'FA1300000000000000000007', build: 'FA1300000000000000000008', source: '../App/' },
+    { name: 'FoliaWebPackage.swift', ref: 'FA1300000000000000000009', build: 'FA130000000000000000000A', source: '../App/' },
+    { name: 'WebPackageTests.swift', ref: 'FA130000000000000000000B', build: 'FA130000000000000000000C' },
 ]) {
     if (!fs.existsSync(path.join(testsDir, source ?? '', name))) throw new Error(`测试缺少文件: ${name}`);
     pbx = after(pbx, '/* Begin PBXBuildFile section */\n',
@@ -92,7 +94,7 @@ for (const { name, ref, build, source } of [
     pbx = after(pbx, `\t\t\t\t${T.testBuildFile} /* PlaybackLyricTests.swift in Sources */,\n`, `\t\t\t\t${build} /* ${name} in Sources */,\n`);
 }
 fs.writeFileSync(pbxPath, pbx, 'utf8');
-console.log('[ok] AppTests 已接入目录扫描与锁屏进度测试');
+console.log('[ok] AppTests 已接入目录扫描、锁屏进度和签名资源包测试');
 
 fs.mkdirSync(schemeDir, { recursive: true });
 fs.writeFileSync(path.join(schemeDir, 'App.xcscheme'), scheme(), 'utf8');

@@ -1,9 +1,22 @@
-import type { Artist, SongResult } from '../types';
+import { iosPlugin } from './iosRuntime.ts';
+import type { Artist, LyricProviderSource, SongResult } from '../types';
+import type { LyricSourceAccess } from '../utils/lyrics/lyricSources';
 import { parseLyricsAsync } from '../utils/lyrics/workerClient';
 import { rankNeteaseSongs } from './neteaseSearch';
 
 type Source = 'netease' | 'qq';
 export const isIosMatchProvider = (source: string): source is Source => source === 'qq' || source === 'netease';
+
+// Keep automatic matching on the upstream provider and only replace the two
+// manual operations that need the native HTTP transport.
+export function manualMatchAccess(source: LyricProviderSource, access: LyricSourceAccess): LyricSourceAccess {
+    if (!isIosMatchProvider(source) || !iosPlugin('FoliaLocal') || !iosPlugin<HttpBridge>('CapacitorHttp')?.get) return access;
+    return {
+        ...access,
+        search: (query, limit) => searchIosProvider(source, query, limit),
+        fetch: song => fetchIosProviderLyrics(source, song),
+    };
+}
 const origins = { netease: 'https://music.163.com/', qq: 'https://y.qq.com/' };
 const qqApi = 'https://c.y.qq.com/';
 
@@ -17,7 +30,7 @@ interface HttpBridge {
 }
 
 async function get(url: URL, source: Source, responseType = 'json') {
-    const bridge = (window as unknown as { Capacitor?: { Plugins?: { CapacitorHttp?: HttpBridge } } }).Capacitor?.Plugins?.CapacitorHttp;
+    const bridge = iosPlugin<HttpBridge>('CapacitorHttp');
     if (!bridge) throw new Error('Native HTTP bridge unavailable');
     const reply = await bridge.get({ url: url.href, headers: { Referer: origins[source] }, responseType, readTimeout: 8000, connectTimeout: 8000 });
     if (reply.status < 200 || reply.status >= 300) throw Object.assign(new Error('Match HTTP ' + reply.status), { code: String(reply.status) });

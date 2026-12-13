@@ -16,10 +16,9 @@ export function patchNativeAudio(replace) {
     const store = 'src/stores/usePlaybackStore.ts';
     imports(store, "import { create } from 'zustand';", 'identifyIosQueue', '../services/iosQueueItems');
     imports(store, "import { create } from 'zustand';", 'getPlaybackSongKey', '../utils/appPlaybackGuards');
+    imports(store, "import { create } from 'zustand';", 'nativeTransportEnabled', '../services/iosRuntime');
     replace(store, 'export const usePlaybackStore = create', `function prepareQueue(previous: SongResult[], next: SongResult[]) {
-    const capacitor = (globalThis as { Capacitor?: { getPlatform?: () => string } }).Capacitor;
-    return import.meta.env.VITE_FOLIA_IOS_AUDIO !== 'web' && capacitor?.getPlatform?.() === 'ios'
-        ? identifyIosQueue(previous, next, getPlaybackSongKey) : next;
+    return nativeTransportEnabled() ? identifyIosQueue(previous, next, getPlaybackSongKey) : next;
 }
 
 export const usePlaybackStore = create`);
@@ -253,8 +252,16 @@ export const usePlaybackStore = create`);
     replace(interaction, 'if (!seekExternalPlayback(nextTime) && !seekHifiRoute(nextTime)',
         'if (!seekIosPlayback(nextTime) && !seekExternalPlayback(nextTime) && !seekHifiRoute(nextTime)', 2);
 
+    // The Web Audio gain graph has no signal while AVPlayer owns the source.
+    const audioGraph = root + 'bridges/usePlaybackAudioBridge.ts';
+    imports(audioGraph, "import { usePlaybackStore } from '../../../../stores/usePlaybackStore';", 'isIosNativeSource');
+    replace(audioGraph, "        if (replayGainMode !== 'auto') return undefined;",
+        "        if (isIosNativeSource(audioSrc) || replayGainMode !== 'auto') return undefined;");
+    replace(audioGraph, '    }, [applyReplayGain, replayGainMode]);',
+        '    }, [applyReplayGain, replayGainMode, audioSrc]);');
+
     const visualizer = root + 'bridges/usePlaybackVisualizerBridge.ts';
-    imports(visualizer, "import { useCallback, useEffect, useRef } from 'react';", 'getIosPlaybackPosition, hasIosNativePlayback');
+    imports(visualizer, "import { useCallback, useEffect, useRef } from 'react';", 'getIosPlaybackPosition, hasIosNativePlayback, isIosNativeSource');
     replace(visualizer, 'if (!ownsClock || getDisplayElement?.()) return;', 'if (!ownsClock || hasIosNativePlayback() || getDisplayElement?.()) return;');
     replace(visualizer, '        const isActuallyPlaying = !isHifiActive',
         '        const nativePlaying = hasIosNativePlayback();\n        const isActuallyPlaying = !nativePlaying && !isHifiActive');
@@ -267,8 +274,14 @@ export const usePlaybackStore = create`);
             showLine(lyrics ? findLatestActiveLineIndex(lyrics.lines, effectiveLyricTime) : -1);
         } else if (isExternalRouteActive) {
             // A frame`);
-    // 空闲信号（文档第 4(a) 节）：空频谱复用模块级常量、只在非空时通知一次；
-    // 呼吸值仅在页面可见时推送（隐藏场景由后台 hold 路径接管 250ms 时钟）。
+    // Native queue advancement doesn't need the hidden Web clock. Restart the
+    // effect on route changes so a hidden HTML deck still gets its timer.
+    replace(visualizer, '    const duration = usePlaybackStore(state => state.duration);',
+        '    const duration = usePlaybackStore(state => state.duration);\n    const nativeClock = usePlaybackStore(state => isIosNativeSource(state.audioSrc));');
+    replace(visualizer, '                heldTimer = window.setTimeout(tick, HELD_TICK_MS);',
+        '                if (!nativeClock) heldTimer = window.setTimeout(tick, HELD_TICK_MS);');
+    replace(visualizer, '    }, [animationFrameRef, updateLoop]);',
+        '    }, [animationFrameRef, updateLoop, nativeClock]);');
     replace(visualizer, 'const HELD_TICK_MS = 250;', 'const HELD_TICK_MS = 250;\nconst IDLE_EMPTY_SIGNAL = new Uint8Array(0);');
     replace(visualizer, `        } else {
             const time = Date.now() / 2000;

@@ -5,6 +5,16 @@ import { installSeekTrace, markSeekRelease, markSeekCommit } from '../overlay/se
 import { createNativePlaybackClock } from '../overlay/nativePlaybackClock.ts';
 import { identifyIosQueue } from '../overlay/iosQueueItems.ts';
 
+test('native clock interpolates sparse ticks and resyncs after a background track change', () => {
+    const clock = createNativePlaybackClock();
+    const playing = { state: 'playing', rate: 1, duration: 180 };
+    clock.accept({ ...playing, trackId: 'A', generation: 1, sequence: 1, position: 5 }, 0);
+    assert.equal(clock.displayPosition('A', 1, 450), 5.45);
+    clock.accept({ ...playing, trackId: 'B', generation: 2, sequence: 2, position: 25 }, 200000);
+    assert.equal(clock.displayPosition('A', 1, 200000), null);
+    assert.equal(clock.displayPosition('B', 2, 200250), 25.25);
+});
+
 test('native seek shows the latest target until the matching request settles', () => {
     const clock = createNativePlaybackClock();
     const song = { trackId: 'A', generation: 1, duration: 120 };

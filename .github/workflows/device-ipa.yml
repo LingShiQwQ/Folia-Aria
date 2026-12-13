@@ -11,7 +11,7 @@ on:
         required: false
         default: ''
       scan_tests:
-        description: 是否运行目录扫描和系统播放进度单测
+        description: 是否运行目录扫描、系统播放进度和签名资源包单测
         type: boolean
         required: false
         default: true
@@ -47,7 +47,7 @@ jobs:
         env:
           FOLIA_WEB_REF: ${{ runner.temp }}/folia-web-reference
         run: node scripts/build-web.mjs
-      - name: 运行目录扫描和系统播放进度单测
+      - name: 运行目录扫描、系统播放进度和签名资源包单测
         run: |
           set -eo pipefail
           mkdir -p dist/ci/ios-scan-tests
@@ -61,11 +61,12 @@ jobs:
             -destination "platform=iOS Simulator,id=$SIM_UDID" \
             -only-testing:AppTests/DirectoryScanTests \
             -only-testing:AppTests/NowPlayingProgressTests \
+            -only-testing:AppTests/WebPackageTests \
             -derivedDataPath ios/App/build-scan \
             -resultBundlePath dist/ci/ios-scan-tests/NativeTests.xcresult \
             CODE_SIGNING_ALLOWED=NO \
             2>&1 | tee dist/ci/ios-scan-tests/test.log | tail -40
-          for suite in DirectoryScanTests NowPlayingProgressTests; do
+          for suite in DirectoryScanTests NowPlayingProgressTests WebPackageTests; do
             grep -F "Test Suite '$suite' passed" dist/ci/ios-scan-tests/test.log || {
               echo "::error::未找到 $suite 通过记录"
               exit 1

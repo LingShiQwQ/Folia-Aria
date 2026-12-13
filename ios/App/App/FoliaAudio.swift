@@ -426,9 +426,12 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
             }
         }
         if lifecycleObservers.isEmpty {
+            native.setBackgrounded(MainActor.assumeIsolated { UIApplication.shared.applicationState == .background })
             lifecycleObservers = [UIApplication.didBecomeActiveNotification, UIApplication.didEnterBackgroundNotification].map { name in
                 NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                    guard let self, self.native.track != nil else { return }
+                    guard let self else { return }
+                    self.native.setBackgrounded(name == UIApplication.didEnterBackgroundNotification)
+                    guard self.native.track != nil else { return }
                     self.publish(self.native.snapshot())
                 }
             }
