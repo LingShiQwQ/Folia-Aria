@@ -47,7 +47,7 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     private var lifecycleObservers: [NSObjectProtocol] = []
     private var nativeProgress = FoliaNowPlayingProgress()
     var writeNativeNowPlaying: ([String: Any]) -> Void = { MPNowPlayingInfoCenter.default().nowPlayingInfo = $0 }
-    private lazy var native = FoliaNativePlayback(activateSession: { [weak self] in
+    private lazy var native = FoliaNativePlayback(openAudio: FoliaLibraryStore.openAudio(ref:), activateSession: { [weak self] in
         if let self { try self.activateSession() }
     }, didChange: { [weak self] snapshot in
         self?.publish(snapshot)
@@ -62,12 +62,14 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func activateSession() throws {
-        guard !sessionActive else { return }
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: .default, options: [])
+        // A cached successful activation does not guarantee iOS still grants output.
+        let configure = !sessionActive || session.category != .playback || session.mode != .default
+        sessionActive = false
+        if configure { try session.setCategory(.playback, mode: .default, options: []) }
         try session.setActive(true, options: [])
         sessionActive = true
-        startedAt = Date()
+        if configure { startedAt = Date() }
     }
 
     /// 打开 `.playback` 会话并注册遥控命令。Info.plist 里必须有 `UIBackgroundModes: audio`，
@@ -435,6 +437,14 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
                     self.publish(self.native.snapshot())
                 }
             }
+            lifecycleObservers.append(NotificationCenter.default.addObserver(
+                forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                guard let self else { return }
+                self.sessionActive = false
+                self.lastInterruption = "media-services-reset"
+                self.native.mediaServicesWereReset()
+            })
         }
     }
 

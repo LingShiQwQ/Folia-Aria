@@ -112,6 +112,7 @@ try {
         };
         const play = value => {
             payload();
+            state.interrupted = false;
             state.wantsPlayback = value;
             state.rate = value ? 1 : 0;
             state.state = value ? 'playing' : 'paused';
@@ -140,6 +141,11 @@ try {
         const periodic = setInterval(() => { if (visible && state.trackId && !releaseLoad) publish(); }, 500);
         window.__mockNativeAudio = {
             calls, reads,
+            interrupt: () => {
+                Object.assign(state, { interrupted: true, state: 'paused', wantsPlayback: false, rate: 0 });
+                publish();
+                event('folia-audio-interruption', { type: 'began', handledNative: true });
+            },
             completeSeek: (position, phase = 'completed') => {
                 state.position = position;
                 state.seek.phase = phase;
@@ -301,6 +307,12 @@ try {
     await page.waitForFunction(() => document.querySelector('#debug-op-importplay')?.textContent.includes('backend=AVPlayer'));
     assert.equal(await page.locator('audio[src]').count(), 0);
     assert.equal(await page.evaluate(() => window.__mockNativeAudio.reads.some(ref => ref.endsWith('.wav'))), false);
+    await page.evaluate(() => window.__mockNativeAudio.interrupt());
+    await page.waitForFunction(() => document.querySelector('#debug-state')?.textContent.includes('store=PAUSED'));
+    await page.evaluate(() => window.__foliaIosReviewControls.toggle());
+    await page.waitForFunction(() => window.__mockNativeAudio.state().rate === 1);
+    assert.equal(await page.evaluate(() => window.__mockNativeAudio.state().interrupted), false);
+    console.log('Manual play after interruption without an end notification reached the native bridge');
     await page.locator('#debug-remote-pause').click();
     await page.waitForFunction(() => window.__mockNativeAudio.state().rate === 0);
     await page.locator('#folia-debug-panel').evaluate(panel => panel.style.visibility = 'hidden');

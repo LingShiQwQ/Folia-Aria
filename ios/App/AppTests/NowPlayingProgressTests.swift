@@ -1,6 +1,68 @@
 import XCTest
 
 final class NowPlayingProgressTests: XCTestCase {
+    // Hold the track before file attachment so interruption ordering is
+    // deterministic and independent of simulator audio devices.
+    private func makePlayback() -> FoliaNativePlayback {
+        FoliaNativePlayback(openAudio: { _ in throw CocoaError(.fileReadUnknown) },
+                            activateSession: {}, didChange: { _ in })
+    }
+
+    @MainActor
+    func testExplicitPlaySupersedesMissingOrLateInterruptionEnd() async throws {
+        let playback = makePlayback()
+        let track = try XCTUnwrap(FoliaPlaybackTrack(["trackId": "A"]))
+        playback.load(track, at: 0, autoplay: true)
+        playback.setInterrupted(true)
+        XCTAssertFalse(playback.wantsPlayback)
+        XCTAssertEqual(playback.snapshot()["interrupted"] as? Bool, true)
+        playback.play()
+        playback.setInterrupted(false, shouldResume: false)
+        XCTAssertTrue(playback.wantsPlayback)
+        XCTAssertEqual(playback.snapshot()["interrupted"] as? Bool, false)
+    }
+
+    @MainActor
+    func testResumeHonorsSystemAndUserPause() async throws {
+        let playback = makePlayback()
+        let track = try XCTUnwrap(FoliaPlaybackTrack(["trackId": "A"]))
+        playback.load(track, at: 0, autoplay: true)
+        playback.setInterrupted(true)
+        playback.setInterrupted(true)
+        playback.setInterrupted(false, shouldResume: true)
+        XCTAssertTrue(playback.wantsPlayback)
+        playback.setInterrupted(true)
+        playback.setInterrupted(false)
+        XCTAssertFalse(playback.wantsPlayback)
+        playback.play()
+        playback.setInterrupted(true)
+        playback.pause()
+        playback.setInterrupted(false, shouldResume: true)
+        XCTAssertFalse(playback.wantsPlayback)
+    }
+
+    @MainActor
+    func testTrackChangeAndMediaResetDiscardOldInterruption() async throws {
+        let playback = makePlayback()
+        let a = try XCTUnwrap(FoliaPlaybackTrack(["trackId": "A"]))
+        let b = try XCTUnwrap(FoliaPlaybackTrack(["trackId": "B"]))
+        playback.load(a, at: 0, autoplay: true)
+        playback.setInterrupted(true)
+        playback.load(b, at: 12, autoplay: true, queueItemId: "row-B")
+        playback.setInterrupted(false)
+        XCTAssertTrue(playback.wantsPlayback)
+        XCTAssertEqual(playback.snapshot()["interrupted"] as? Bool, false)
+        let generation = playback.generation
+        playback.mediaServicesWereReset()
+        let snapshot = playback.snapshot()
+        XCTAssertGreaterThan(playback.generation, generation)
+        XCTAssertEqual(snapshot["queueItemId"] as? String, "row-B")
+        XCTAssertEqual((snapshot["seek"] as? [String: Any])?["target"] as? Double, 12)
+        XCTAssertFalse(playback.wantsPlayback)
+        playback.play()
+        XCTAssertTrue(playback.wantsPlayback)
+    }
+
     func testSteadyPlaybackNeedsNoHeartbeatAndDriftIsCorrected() {
         var progress = FoliaNowPlayingProgress()
         func send(_ sequence: Int, at now: Double, position: Double, rate: Double = 1) -> FoliaNowPlayingProgress.Update? {

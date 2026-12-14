@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		FA130000000000000000000E /* FoliaNativePlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA130000000000000000000D /* FoliaNativePlayback.swift */; };
 		FA130000000000000000000C /* WebPackageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA130000000000000000000B /* WebPackageTests.swift */; };
 		FA130000000000000000000A /* FoliaWebPackage.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1300000000000000000009 /* FoliaWebPackage.swift */; };
 		FA120000000000000000000E /* FoliaWebPackage.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA120000000000000000000D /* FoliaWebPackage.swift */; };
@@ -34,6 +35,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		FA130000000000000000000D /* FoliaNativePlayback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../App/FoliaNativePlayback.swift"; sourceTree = "<group>"; };
 		FA130000000000000000000B /* WebPackageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WebPackageTests.swift"; sourceTree = "<group>"; };
 		FA1300000000000000000009 /* FoliaWebPackage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../App/FoliaWebPackage.swift"; sourceTree = "<group>"; };
 		FA120000000000000000000D /* FoliaWebPackage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoliaWebPackage.swift; sourceTree = "<group>"; };
@@ -85,6 +87,7 @@
 			isa = PBXGroup;
 			children = (
 				FA1100000000000000000007 /* PlaybackLyricTests.swift */,
+				FA130000000000000000000D /* FoliaNativePlayback.swift */,
 				FA130000000000000000000B /* WebPackageTests.swift */,
 				FA1300000000000000000009 /* FoliaWebPackage.swift */,
 				FA1300000000000000000007 /* FoliaNowPlayingProgress.swift */,
@@ -266,6 +269,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				FA1100000000000000000008 /* PlaybackLyricTests.swift in Sources */,
+				FA130000000000000000000E /* FoliaNativePlayback.swift in Sources */,
 				FA130000000000000000000C /* WebPackageTests.swift in Sources */,
 				FA130000000000000000000A /* FoliaWebPackage.swift in Sources */,
 				FA1300000000000000000008 /* FoliaNowPlayingProgress.swift in Sources */,

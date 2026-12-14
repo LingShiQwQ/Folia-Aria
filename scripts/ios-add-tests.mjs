@@ -84,6 +84,7 @@ for (const { name, ref, build, source } of [
     { name: 'FoliaNowPlayingProgress.swift', ref: 'FA1300000000000000000007', build: 'FA1300000000000000000008', source: '../App/' },
     { name: 'FoliaWebPackage.swift', ref: 'FA1300000000000000000009', build: 'FA130000000000000000000A', source: '../App/' },
     { name: 'WebPackageTests.swift', ref: 'FA130000000000000000000B', build: 'FA130000000000000000000C' },
+    { name: 'FoliaNativePlayback.swift', ref: 'FA130000000000000000000D', build: 'FA130000000000000000000E', source: '../App/' },
 ]) {
     if (!fs.existsSync(path.join(testsDir, source ?? '', name))) throw new Error(`测试缺少文件: ${name}`);
     pbx = after(pbx, '/* Begin PBXBuildFile section */\n',

@@ -35,12 +35,14 @@ final class FoliaNativePlayback {
         let receivedAt = ProcessInfo.processInfo.systemUptime
     }
 
-    private let player = AVPlayer()
+    private var player = AVPlayer()
+    private let openAudio: (String) throws -> FoliaFileAccess
     private let activateSession: () throws -> Void
     private let didChange: ([String: Any]) -> Void
     private var fileAccess: FoliaFileAccess?
     private var observation: NSKeyValueObservation?
     private var controlObservation: NSKeyValueObservation?
+    private var playerObservation: NSKeyValueObservation?
     private var endObservers: [NSObjectProtocol] = []
     private var timeObserver: Any?
     private var transitionTask: UIBackgroundTaskIdentifier = .invalid
@@ -50,7 +52,13 @@ final class FoliaNativePlayback {
     private var seekSerial = 0
     private var ready = false
     private(set) var wantsPlayback = false
-    private var interrupted = false
+    // nil means no outstanding interruption. A user command supersedes any
+    // pending automatic resume, even when iOS never sends the matching end.
+    private var resumeAfterInterruption: Bool?
+    private var interrupted: Bool { resumeAfterInterruption != nil }
+    private var retryPosition = 0.0
+    private var volume: Float = 1
+    private var muted = false
     private var ended = false
     private var automaticallySelected = false
     private var error: String?
@@ -70,7 +78,9 @@ final class FoliaNativePlayback {
     private var repeatOne = false
     private var queueEndReported = false
 
-    init(activateSession: @escaping () throws -> Void, didChange: @escaping ([String: Any]) -> Void) {
+    init(openAudio: @escaping (String) throws -> FoliaFileAccess,
+         activateSession: @escaping () throws -> Void, didChange: @escaping ([String: Any]) -> Void) {
+        self.openAudio = openAudio
         self.activateSession = activateSession
         self.didChange = didChange
     }
@@ -84,8 +94,11 @@ final class FoliaNativePlayback {
         }
     }
 
-    func load(_ track: FoliaPlaybackTrack, at seconds: Double, autoplay: Bool, queueItemId: String? = nil, automatic: Bool = false) {
-        discardItem()
+    func load(_ track: FoliaPlaybackTrack, at seconds: Double, autoplay: Bool, queueItemId: String? = nil,
+              automatic: Bool = false, resetPlayer: Bool = false) {
+        discardItem(resetPlayer: resetPlayer)
+        resumeAfterInterruption = nil
+        retryPosition = 0
         generation += 1
         self.track = track
         self.queueItemId = queueItemId ?? firstItemByTrack[track.id]
@@ -103,15 +116,15 @@ final class FoliaNativePlayback {
         emit()
         guard let ref = track.ref else { return }
         let requestedGeneration = generation
-        if automatic, transitionTask == .invalid {
+        if automatic, autoplay, transitionTask == .invalid {
             MainActor.assumeIsolated {
                 transitionTask = UIApplication.shared.beginBackgroundTask(withName: "Folia track transition") { [weak self] in
                     self?.finishTransition()
                 }
             }
         }
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result { try FoliaLibraryStore.openAudio(ref: ref) }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, openAudio] in
+            let result = Result { try openAudio(ref) }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == requestedGeneration else { return }
                 switch result {
@@ -148,14 +161,34 @@ final class FoliaNativePlayback {
     }
 
     func setVolume(_ volume: Double, muted: Bool) {
-        if volume.isFinite { player.volume = Float(min(1, max(0, volume))) }
+        if volume.isFinite { self.volume = Float(min(1, max(0, volume))) }
+        self.muted = muted
+        player.volume = self.volume
         player.isMuted = muted
+    }
+
+    private func rebuildPlayer() {
+        player = AVPlayer()
+        player.volume = volume
+        player.isMuted = muted
+    }
+
+    func mediaServicesWereReset() {
+        guard let track else {
+            rebuildPlayer()
+            return
+        }
+        let resumeAt = pendingSeek?.target ?? (error == nil ? position : retryPosition)
+        load(track, at: resumeAt, autoplay: false, queueItemId: queueItemId,
+             automatic: automaticallySelected, resetPlayer: true)
     }
 
     func play() {
         guard let track else { return }
-        if error != nil {
-            load(track, at: 0, autoplay: true, queueItemId: queueItemId, automatic: automaticallySelected)
+        resumeAfterInterruption = nil
+        if error != nil || player.status == .failed {
+            let resumeAt = error == nil ? (pendingSeek?.target ?? position) : retryPosition
+            load(track, at: resumeAt, autoplay: true, queueItemId: queueItemId, automatic: automaticallySelected)
             return
         }
         wantsPlayback = true
@@ -170,12 +203,15 @@ final class FoliaNativePlayback {
     }
 
     func pause() {
+        resumeAfterInterruption = nil
         wantsPlayback = false
         player.pause()
+        finishTransition()
         emit()
     }
 
     func stop() {
+        resumeAfterInterruption = nil
         discardItem()
         generation += 1
         track = nil
@@ -189,14 +225,18 @@ final class FoliaNativePlayback {
     }
 
     func setInterrupted(_ active: Bool, shouldResume: Bool = false) {
-        interrupted = active
         guard track != nil else { return }
         if active {
-            player.pause()
-        } else if shouldResume {
-            playIfReady()
-        } else {
+            guard !interrupted else { return }
+            resumeAfterInterruption = wantsPlayback
             wantsPlayback = false
+            player.pause()
+            finishTransition()
+        } else {
+            guard let resume = resumeAfterInterruption else { return }
+            resumeAfterInterruption = nil
+            wantsPlayback = resume && shouldResume
+            if wantsPlayback { playIfReady() }
         }
         emit()
     }
@@ -247,7 +287,8 @@ final class FoliaNativePlayback {
         var data: [String: Any] = [
             "trackId": track.id, "ref": track.ref ?? "", "generation": generation, "sequence": sequence,
             "state": state, "position": pendingSeek?.positionBefore
-                ?? (seekResult?.phase == "failed" ? seekResult?.seek.positionBefore : nil) ?? position,
+                ?? (seekResult?.phase == "failed" ? seekResult?.seek.positionBefore : nil)
+                ?? (error == nil ? position : retryPosition),
             "duration": duration,
             "rate": state == "playing" ? Double(player.rate) : 0,
             "wantsPlayback": wantsPlayback, "automatic": automaticallySelected,
@@ -308,6 +349,13 @@ final class FoliaNativePlayback {
                     self.fail("无法解码此音频。\(item.error?.localizedDescription ?? "")")
                 default: break
                 }
+            }
+        }
+        playerObservation = player.observe(\.status, options: [.initial, .new]) { [weak self] player, _ in
+            guard player.status == .failed else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == generation, self.player.currentItem != nil else { return }
+                self.fail("播放器不可用，请点播放重试。\(self.player.error?.localizedDescription ?? "")")
             }
         }
         controlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
@@ -435,6 +483,8 @@ final class FoliaNativePlayback {
     }
 
     private func fail(_ message: String) {
+        retryPosition = pendingSeek?.target ?? position
+        resumeAfterInterruption = nil
         let failedSeek = pendingSeek
         discardItem()
         if let failedSeek {
@@ -453,19 +503,24 @@ final class FoliaNativePlayback {
         transitionTask = .invalid
     }
 
-    private func discardItem() {
+    private func discardItem(resetPlayer: Bool = false) {
         if let pendingSeek, error == nil { trace("discarded", seek: pendingSeek, at: position) }
         pendingSeek = nil
         seekResult = nil
         firstProgress = nil
         observation = nil
         controlObservation = nil
+        playerObservation = nil
         endObservers.forEach { NotificationCenter.default.removeObserver($0) }
         endObservers.removeAll()
         removeProgressObserver()
         player.pause()
         player.currentItem?.cancelPendingSeeks()
-        player.replaceCurrentItem(with: nil)
+        if resetPlayer || player.status == .failed {
+            rebuildPlayer()
+        } else {
+            player.replaceCurrentItem(with: nil)
+        }
         fileAccess = nil
         finishTransition()
     }
