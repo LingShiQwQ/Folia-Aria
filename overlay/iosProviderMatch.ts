@@ -3,7 +3,8 @@ import type { Artist, LyricProviderSource, SongResult } from '../types';
 import type { LyricSourceAccess, LyricMatchSearchTarget } from '../utils/lyrics/lyricSources';
 import { buildLyricSearchQuery, normalizeSongTitleForLyricSearch } from '../utils/lyrics/searchQuery';
 import { parseLyricsAsync } from '../utils/lyrics/workerClient';
-import { rankNeteaseSongs } from './neteaseSearch';
+import { calculateMatchScoreDetails, normalizeLyricMatchText } from '../utils/lyrics/matchScore';
+import { rankNeteaseSongs, readNeteaseSongs, type NeteaseReply } from './neteaseSearch';
 
 type Source = 'netease' | 'qq';
 export const isIosMatchProvider = (source: string): source is Source => source === 'qq' || source === 'netease';
@@ -30,24 +31,23 @@ interface HttpBridge {
     get(options: { url: string; headers: Record<string, string>; responseType: string; readTimeout: number; connectTimeout: number }): Promise<HttpReply>;
 }
 
-async function get(url: URL, source: Source, responseType = 'json') {
+async function get(url: URL, source: Source, responseType = 'json', timeout = 8000) {
     const bridge = iosPlugin<HttpBridge>('CapacitorHttp');
     if (!bridge) throw new Error('Native HTTP bridge unavailable');
-    const reply = await bridge.get({ url: url.href, headers: { Referer: origins[source] }, responseType, readTimeout: 8000, connectTimeout: 8000 });
+    const reply = await bridge.get({ url: url.href, headers: { Referer: origins[source] }, responseType, readTimeout: timeout, connectTimeout: timeout });
     if (reply.status < 200 || reply.status >= 300) throw Object.assign(new Error('Match HTTP ' + reply.status), { code: String(reply.status) });
     return reply;
 }
 
-async function query<T extends { code: number }>(source: Source, path: string, params: Record<string, string>): Promise<T> {
+async function query<T extends { code: number }>(source: Source, path: string, params: Record<string, string>, timeout?: number): Promise<T> {
     const url = new URL(path, source === 'qq' ? qqApi : origins.netease);
     url.search = new URLSearchParams(params).toString();
-    const { data } = await get(url, source);
+    const { data } = await get(url, source, 'json', timeout);
     const body = (typeof data === 'string' ? JSON.parse(data) : data) as T;
     if (body?.code !== (source === 'qq' ? 0 : 200)) throw new Error(source + ' request failed: ' + body?.code);
     return body;
 }
 
-interface NeteaseSong { id: number; name: string; artists: Artist[]; album: { id: number; name: string; picUrl?: string }; duration: number }
 interface QqSong { songid: number; songmid: string; songname: string; singer: Artist[]; albummid: string; albumname: string; interval: number }
 
 export async function searchIosProvider(source: Source, text: string, limit: number, target?: LyricMatchSearchTarget): Promise<SongResult[]> {
@@ -67,23 +67,24 @@ export async function searchIosProvider(source: Source, text: string, limit: num
     const title = preset ? normalizeSongTitleForLyricSearch(preset.title, preset.artist) : '';
     const core = title ? [title, preset?.artist?.trim()].filter(Boolean).join(' ') : search;
     const find = async (keyword: string) => {
-        const reply = await query<{ code: number; result: { songs?: NeteaseSong[]; songCount?: number } }>('netease', 'api/search/get',
-            { s: keyword, limit: String(Math.max(50, limit)), type: '1', offset: '0' });
-        if (!Array.isArray(reply.result?.songs) && reply.result?.songCount !== 0) throw new Error('Invalid NetEase search response');
-        return rankNeteaseSongs(reply.result.songs ?? [], core, title).slice(0, limit);
+        const params = { s: keyword, type: '1', limit: String(Math.max(50, limit)), offset: '0' };
+        // Leave time for a fallback within the metadata dialog's 10s deadline.
+        const request = async (path: string) => readNeteaseSongs((await query<NeteaseReply>('netease', path, params, 4500)).result);
+        // Same direct CloudSearch route as Folia-Major's LX catalog. Its response
+        // includes artwork and artist aliases, without blocking on song/detail.
+        const songs = await request('api/cloudsearch/pc').catch(() => request('api/search/get'));
+        const ranked = rankNeteaseSongs(songs, core, title, normalizeLyricMatchText);
+        if (ranked.length || !preset || !title) return ranked.slice(0, limit);
+        // Let Folia handle bracketed credits and title variants in local tags.
+        return songs.filter(song => calculateMatchScoreDetails({ ...preset, title }, song).titleMatched).slice(0, limit);
     };
-    // Keep the album in the first request for disambiguation. Never shorten a typed query.
     let rows = await find(search);
-    if (!rows.length && preset?.album?.trim() && core !== search) rows = await find(core);
-    if (!rows.length) return [];
-    // Search often omits artwork. Fetch the page of album covers in one request.
-    const details = await query<{ code: number; songs: NeteaseSong[] }>('netease', 'api/song/detail/',
-        { ids: JSON.stringify(rows.map(row => row.id)) }).catch(() => null);
-    const covers = new Map(details?.songs?.map(row => [row.id, row.album?.picUrl]));
+    // Only the generated query may be shortened. The upstream matcher scores
+    // artist, album and duration against the original target after this step.
+    if (!rows.length && title && title !== search) rows = await find(title);
     return rows.map(row => ({
-        id: row.id, name: row.name, artists: row.artists,
-        album: { id: row.album.id, name: row.album.name, coverUrl: (covers.get(row.id) || row.album.picUrl)?.replace(/^http:/, 'https:') },
-        durationMs: row.duration, sourceRef: { kind: 'online', providerId: 'netease', mediaId: String(row.id) },
+        ...row,
+        sourceRef: { kind: 'online', providerId: 'netease', mediaId: String(row.id) },
     }));
 }
 

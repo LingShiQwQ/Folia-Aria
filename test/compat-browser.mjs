@@ -171,15 +171,22 @@ try {
                     get: async ({ url }) => {
                         const { pathname, searchParams } = new URL(url);
                         const ok = data => ({ status: 200, headers: {}, data: { code: 200, ...data } });
-                        if (pathname === '/api/search/get') {
+                        if (pathname === '/api/cloudsearch/pc') {
+                            if (searchParams.get('s') === '十年 Eason Chan') throw new Error('CloudSearch offline');
                             const song = (id, name, artist) => ({
-                                id, name, artists: [{ id, name: artist }], album: { id, name: 'THE BOOK' }, duration: 24000,
+                                id, name, ar: [{ id, name: artist, tns: artist === 'YOASOBI' ? ['夜游'] : [] }],
+                                al: { id, name: 'THE BOOK' }, dt: 24000,
                             });
-                            return ok({ result: { songs: searchParams.get('s') === '夜に駆ける YOASOBI' ? [
+                            if (searchParams.get('s') === '晴天 周杰倫') {
+                                return ok({ result: { songs: [song(9, '晴天', '翻唱'), song(8, '晴天', '周杰伦')] } });
+                            }
+                            return ok({ result: { songs: searchParams.get('s') === '夜に駆ける 夜游' ? [
                                 song(1, '群青', 'YOASOBI'), song(2, '夜に駆ける', 'Cover'), song(3, '夜に駆ける', 'YOASOBI'),
                             ] : [] } });
                         }
-                        if (pathname === '/api/song/detail/') return ok({ songs: [] });
+                        if (pathname === '/api/search/get' && searchParams.get('s') === '十年 Eason Chan') {
+                            return ok({ result: { songs: [{ id: 4, name: '十年', artists: [{ id: 5, name: '陈奕迅' }] }] } });
+                        }
                         if (pathname === '/api/song/lyric' && searchParams.get('id') === '3') {
                             window.__matchReads.push(pathname);
                             return ok({ lrc: { lyric: '[00:01.00]NetEase fixture\n[00:04.00]Second line' } });
@@ -362,8 +369,16 @@ try {
     await query.fill('folia-failure-0000');
     await submit.click();
     await lyrics.getByRole('alert').getByText('来源请求失败，请重试。').waitFor();
-    if (netease) await lyrics.getByRole('button', { name: /网易云|NetEase|Netease/ }).first().click();
-    const keyword = netease ? '夜に駆ける YOASOBI' : 'Folia Fixture';
+    if (netease) {
+        await lyrics.getByRole('button', { name: /网易云|NetEase|Netease/ }).first().click();
+        for (const [text, artist] of [['晴天 周杰倫', '周杰伦'], ['十年 Eason Chan', '陈奕迅']]) {
+            await query.fill(text);
+            await submit.click();
+            await lyrics.locator('[data-match-scroll] button').filter({ hasText: artist }).waitFor();
+            assert.equal(await lyrics.locator('[data-match-scroll] button').count(), 1);
+        }
+    }
+    const keyword = netease ? '夜に駆ける 夜游' : 'Folia Fixture';
     await query.fill(keyword);
     await submit.click();
     const candidate = lyrics.locator('[data-match-scroll] button').first();
