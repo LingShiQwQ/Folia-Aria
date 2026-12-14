@@ -74,6 +74,16 @@ private final class FoliaWebReady: NSObject, WKScriptMessageHandler {
 }
 
 private final class FoliaCoverSchemeHandler: NSObject, WKURLSchemeHandler {
+    // Keep only one ImageIO decode in flight. WKURLSchemeTask callbacks and
+    // cancellation stay on the main queue, including after a page reload.
+    private let reads: OperationQueue = {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        queue.qualityOfService = .userInitiated
+        return queue
+    }()
+    private var active: [ObjectIdentifier: (operation: BlockOperation, task: WKURLSchemeTask)] = [:]
+
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
         guard let url = task.request.url, url.host == "asset",
               task.request.httpMethod == "GET" || task.request.httpMethod == "HEAD",
@@ -83,11 +93,38 @@ private final class FoliaCoverSchemeHandler: NSObject, WKURLSchemeHandler {
             task.didFailWithError(URLError(.unsupportedURL))
             return
         }
+        let key = ObjectIdentifier(task)
+        let operation = BlockOperation()
+        active[key] = (operation, task)
+        operation.addExecutionBlock { [weak self, weak operation] in
+            guard let operation, !operation.isCancelled else { return }
+            let result = autoreleasepool {
+                Result { try Self.readCover(digest, url: url) }
+            }
+            guard !operation.isCancelled else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let entry = self.active[key], entry.operation === operation else { return }
+                self.active[key] = nil
+                self.respond(to: entry.task, url: url, result: result)
+            }
+        }
+        reads.addOperation(operation)
+    }
+
+    private nonisolated static func readCover(_ digest: String, url: URL) throws -> (data: Data, mime: String) {
+        guard let asset = try FoliaCoverStore.asset(digest) else { throw URLError(.fileDoesNotExist) }
+        if let size = FoliaCoverThumbnail.size(for: url),
+           let thumbnail = try FoliaCoverThumbnail.render(asset.url, maxPixel: size) {
+            return thumbnail
+        }
+        return (try Data(contentsOf: asset.url, options: .mappedIfSafe), asset.mime)
+    }
+
+    private func respond(to task: WKURLSchemeTask, url: URL, result: Result<(data: Data, mime: String), Error>) {
         do {
-            guard let asset = try FoliaCoverStore.asset(digest) else { throw URLError(.fileDoesNotExist) }
-            let data = try Data(contentsOf: asset.url, options: .mappedIfSafe)
+            let (data, mime) = try result.get()
             let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [
-                "Content-Type": asset.mime,
+                "Content-Type": mime,
                 "Content-Length": String(data.count),
                 "Access-Control-Allow-Origin": "*",
                 "Content-Security-Policy": "sandbox; frame-ancestors 'none'",
@@ -101,7 +138,9 @@ private final class FoliaCoverSchemeHandler: NSObject, WKURLSchemeHandler {
         }
     }
 
-    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
+        active.removeValue(forKey: ObjectIdentifier(task))?.operation.cancel()
+    }
 }
 
 /// Keep Capacitor's navigation policies and recovery while capturing Release logs.

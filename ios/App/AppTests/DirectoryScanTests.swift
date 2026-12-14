@@ -3,9 +3,39 @@
 // FoliaDirectoryScan.swift 不依赖 Capacitor，被同时编进 App 与 AppTests 两个目标，
 // 所以这里可以直接调用扫描器，不需要启动 App（模拟器 CI 里跑的就是这个目标）。
 import Foundation
+import ImageIO
+import CoreGraphics
 import XCTest
 
 final class DirectoryScanTests: XCTestCase {
+    func testCoverThumbnailSizeIsBoundedAndOriginalRemainsAvailable() throws {
+        let url = try XCTUnwrap(URL(string: "folia-cover://asset/test"))
+        XCTAssertNil(FoliaCoverThumbnail.size(for: url))
+        for (requested, expected) in [(128, 256), (256, 256), (512, 512), (4096, 1024)] {
+            XCTAssertEqual(FoliaCoverThumbnail.size(for: url.appending(queryItems: [
+                URLQueryItem(name: "size", value: String(requested))
+            ])), expected)
+        }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let context = try XCTUnwrap(CGContext(data: nil, width: 800, height: 400, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let image = try XCTUnwrap(context.makeImage())
+        let output = try XCTUnwrap(CGImageDestinationCreateWithURL(file as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(output, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(output))
+        let original = try Data(contentsOf: file)
+        let small = try XCTUnwrap(FoliaCoverThumbnail.render(file, maxPixel: 256))
+        XCTAssertEqual(small.mime, "image/png")
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(small.data as CFData, nil))
+        let preview = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        XCTAssertEqual(preview.width, 256)
+        XCTAssertEqual(preview.height, 128)
+        XCTAssertNil(try FoliaCoverThumbnail.render(file, maxPixel: 1024))
+        XCTAssertEqual(try Data(contentsOf: file), original)
+    }
+
     private let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8gIAAMEAQL+h/0iAAAAAElFTkSuQmCC")!
 
     private func flacPicture(_ image: Data, type: Int = 3, description: String = "",

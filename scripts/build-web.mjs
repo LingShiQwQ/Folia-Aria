@@ -341,6 +341,11 @@ fs.writeFileSync(path.join(REF, progressBar),
     "import { markSeekRelease } from '../services/seekTrace';\n" +
     "import { isIosNativeRuntime } from '../services/iosLocalMusic';\n" + progressSource);
 patchNativeAudio(replaceMobileAnchor);
+// Lower the iOS canvas/WebGL default while leaving saved choices and per-style
+// overrides to the upstream settings store.
+replaceMobileAnchor('src/utils/lyricRenderQuality.ts',
+    "export const DEFAULT_LYRIC_RENDER_QUALITY: LyricRenderQuality = { scale: 1, antialias: 'auto' };",
+    "export const DEFAULT_LYRIC_RENDER_QUALITY: LyricRenderQuality = { scale: 0.75, antialias: 'auto' };");
 installBuiltins(REF, replaceMobileAnchor, process.env.FOLIA_IOS_FOLIUM ?? 'off');
 
 // 查行索引（文档第 4(a) 节）：语义不变，每帧 O(log n)；原倒扫实现保留在
@@ -438,8 +443,17 @@ fs.copyFileSync(path.join(REPO, 'overlay/iosCoverStore.ts'), path.join(REF, cove
 const coverAssetUrl = 'src/services/localCoverAssetUrl.ts';
 replaceMobileAnchor(coverAssetUrl, "import { getSizedCoverUrl } from '../utils/coverUrl';",
     "import { getSizedCoverUrl } from '../utils/coverUrl';\nimport { hasNativeCoverStorage } from './iosLocalMusic';");
-replaceMobileAnchor(coverAssetUrl, '  let url: string;',
-    "  if (hasNativeCoverStorage()) return `folia-cover://asset/${encodeURIComponent(assetId)}`;\n  let url: string;");
+replaceMobileAnchor(coverAssetUrl, '  if (hasElectronCoverProtocol()) {',
+    '  if (hasNativeCoverStorage() || hasElectronCoverProtocol()) {');
+// Keep the web fallback's two stored sizes. The iOS scheme can also serve
+// the wall's smallest step without decoding a 512px image for each card.
+replaceMobileAnchor('src/utils/coverUrl.ts', "        if (urlObj.protocol === 'folia-cover:') {\n            return withLocalCoverThumbnailSize(urlObj, normalizedSize);",
+    `        if (urlObj.protocol === 'folia-cover:') {
+            if (normalizedSize <= 256) {
+                urlObj.searchParams.set('size', '256');
+                return urlObj.toString();
+            }
+            return withLocalCoverThumbnailSize(urlObj, normalizedSize);`);
 replaceMobileAnchor('src/services/localCoverAssetService.ts',
     `  const records = await appDatabase.local_cover_assets.bulkGet(assetIds);
   const available = new Set<string>();
@@ -552,6 +566,19 @@ replaceMobileAnchor(homeActions, 'const imported = await port.importFolder();\n 
     "const imported = await port.importFolder();\n                if (typeof imported !== 'number') return { ok: false, reason: imported };\n                if (imported > 0 && !port.refreshesAfterImport) void port.refreshLocalSongs();");
 
 const bravaisStage = 'src/library/suites/bravais/BravaisStage.tsx';
+// Cull against the same projected viewport, keeping a smaller buffer for
+// touch scrolling. The edge margin must stay below the overscan.
+const bravaisConstants = 'src/library/suites/bravais/bravaisConstants.ts';
+replaceMobileAnchor(bravaisConstants, 'export const BRAVAIS_OVERSCAN = 420;', 'export const BRAVAIS_OVERSCAN = 240;');
+replaceMobileAnchor(bravaisConstants, 'export const BRAVAIS_CULL_EDGE_MARGIN = 160;', 'export const BRAVAIS_CULL_EDGE_MARGIN = 100;');
+// On 3x phones a regular tile just over the 512px threshold otherwise jumps
+// to 1024px. Keep the higher step for the expanded card and the album mosaic.
+const bravaisTile = 'src/library/suites/bravais/BravaisTile.tsx';
+replaceMobileAnchor(bravaisTile, '        Math.max(rect.width, rect.height) * pixelScale,',
+    '        Math.min(expanded ? 1024 : 512, Math.max(rect.width, rect.height) * pixelScale),');
+replaceMobileAnchor(bravaisTile,
+    "        (art?.mode === 'mosaic' ? BRAVAIS_ALBUM_MOSAIC_PX : Math.max(rect.width, rect.height) * 2.75) * pixelScale,",
+    "        art?.mode === 'mosaic' ? BRAVAIS_ALBUM_MOSAIC_PX * pixelScale : Math.min(512, Math.max(rect.width, rect.height) * 2.75 * pixelScale),");
 replaceMobileAnchor(bravaisStage, "import { resolveCurrentLayer, useBravaisStageStore } from './bravaisStageStore';",
     `import { resolveCurrentLayer, useBravaisStageStore } from './bravaisStageStore';
 import { isIosNativeRuntime, traceIosBravaisClick } from '../../../services/iosLocalMusic';

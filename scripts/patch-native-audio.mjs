@@ -277,7 +277,9 @@ export const usePlaybackStore = create`);
     // Native queue advancement doesn't need the hidden Web clock. Restart the
     // effect on route changes so a hidden HTML deck still gets its timer.
     replace(visualizer, '    const duration = usePlaybackStore(state => state.duration);',
-        '    const duration = usePlaybackStore(state => state.duration);\n    const nativeClock = usePlaybackStore(state => isIosNativeSource(state.audioSrc));');
+        `    const duration = usePlaybackStore(state => state.duration);
+    const nativeClock = usePlaybackStore(state => isIosNativeSource(state.audioSrc));
+    const nextNativeBreath = useRef(0);`);
     replace(visualizer, '                heldTimer = window.setTimeout(tick, HELD_TICK_MS);',
         '                if (!nativeClock) heldTimer = window.setTimeout(tick, HELD_TICK_MS);');
     replace(visualizer, '    }, [animationFrameRef, updateLoop]);',
@@ -296,7 +298,10 @@ export const usePlaybackStore = create`);
         }`, `        } else {
             const idleSpectrum = audioBands.spectrum;
             if (idleSpectrum && idleSpectrum.get().length !== 0) idleSpectrum.set(IDLE_EMPTY_SIGNAL);
-            if (document.visibilityState !== 'hidden') {
+            // AVPlayer supplies no analyser. Only sample the slow synthetic
+            // breathing signal at 15 Hz. Lyrics and transport still run every frame.
+            if (document.visibilityState !== 'hidden' && (!nativePlaying || performance.now() >= nextNativeBreath.current)) {
+                if (nativePlaying) nextNativeBreath.current = performance.now() + 1000 / 15;
                 const time = Date.now() / 2000;
                 const breath = (Math.sin(time) + 1) * 20;
                 audioPower.set(breath);

@@ -12,6 +12,42 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
+/// WebKit requests these sizes for the wall, lists and player. Keep originals
+/// intact for export and leave small assets in their original encoding.
+enum FoliaCoverThumbnail {
+    static func size(for url: URL) -> Int? {
+        let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "size" })?.value
+        guard let value, let size = Int(value), size > 0 else { return nil }
+        return size <= 256 ? 256 : size <= 512 ? 512 : 1024
+    }
+
+    static func render(_ url: URL, maxPixel: Int) throws -> (data: Data, mime: String)? {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, options),
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = info[kCGImagePropertyPixelWidth] as? Int,
+              let height = info[kCGImagePropertyPixelHeight] as? Int,
+              max(width, height) > maxPixel else { return nil }
+        let settings: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, settings as CFDictionary)
+        else { throw CocoaError(.fileReadCorruptFile) }
+        let alpha = info[kCGImagePropertyHasAlpha] as? Bool == true
+        let type: UTType = alpha ? .png : .jpeg
+        let bytes = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(bytes, type.identifier as CFString, 1, nil)
+        else { throw CocoaError(.fileWriteUnknown) }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.86] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { throw CocoaError(.fileWriteUnknown) }
+        return (bytes as Data, alpha ? "image/png" : "image/jpeg")
+    }
+}
+
 /// 一次目录扫描的结果。
 struct FoliaScanResult {
     var tracks: [[String: Any]] = []
