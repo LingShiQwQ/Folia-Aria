@@ -123,11 +123,13 @@ export function acceptIosPlaybackSnapshot(snapshot: IosPlaybackSnapshot): void {
     }
 }
 
-export async function refreshIosPlaybackSnapshot(): Promise<IosPlaybackSnapshot | null> {
+export async function refreshIosPlaybackSnapshot(isCurrent = () => true): Promise<IosPlaybackSnapshot | null> {
     const audio = plugin();
     if (!audio) return null;
     try {
-        acceptIosPlaybackSnapshot(await audio.getSnapshot());
+        const snapshot = await audio.getSnapshot();
+        if (!isCurrent()) return null;
+        acceptIosPlaybackSnapshot(snapshot);
         return clock.snapshot;
     } catch (error) {
         console.warn('[folia-ios-audio] getSnapshot failed', error);
@@ -241,26 +243,45 @@ export function startIosNativeTrack(
     });
 }
 
-export function installIosNativePlaybackSync(): () => void {
+// The lyric bridge samples the clock synchronously when its hold is released.
+// Keep the last frame until the same visibility transition has a fresh clock.
+export function installIosNativePlaybackSync(setHeld: (held: boolean) => void): () => void {
     let revision = 0;
-    const refresh = () => {
-        const request = ++revision;
-        resyncing = hasIosNativePlayback();
-        void refreshIosPlaybackSnapshot().finally(() => {
-            if (request !== revision) return;
-            resyncing = false;
-            publish();
-        });
-    };
+    let timer: number | undefined;
     const dispose = observeIosVisibility(hidden => {
+        const request = ++revision;
+        window.clearTimeout(timer);
         backgrounded = hidden;
-        if (!hidden) refresh();
+        if (hidden) {
+            resyncing = false;
+            setHeld(true);
+            return;
+        }
+        const isCurrent = () => request === revision;
+        resyncing = hasIosNativePlayback();
+        const refresh = refreshIosPlaybackSnapshot(isCurrent);
+        if (!resyncing) {
+            setHeld(false);
+            return;
+        }
+        const resume = () => {
+            if (!isCurrent() || !resyncing) return;
+            window.clearTimeout(timer);
+            resyncing = false;
+            setHeld(false);
+            publish();
+        };
+        // A stalled native call must never leave the entire interface frozen.
+        timer = window.setTimeout(resume, 500);
+        void refresh.finally(resume);
     });
     return () => {
         ++revision;
+        window.clearTimeout(timer);
         backgrounded = false;
         resyncing = false;
         dispose();
+        setHeld(false);
     };
 }
 

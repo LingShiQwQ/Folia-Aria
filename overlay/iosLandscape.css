@@ -125,7 +125,23 @@
         height: calc(100% + max(0px, 36px - var(--ios-bar-lift)));
     }
 
-    html[data-folia-ios-layout='sonnet'] .bravais-root .lattice-back {
-        left: max(24px, var(--folia-ios-left));
+    html[data-folia-ios-layout='sonnet'] :is(.lattice-back, [data-ios-top-control].left-6, [data-folia-cut-in-panel]) {
+        left: max(24px, var(--folia-ios-left)) !important;
+    }
+
+    html[data-folia-ios-layout='sonnet'] :is([data-ios-top-control].right-6, [data-library-renderer='grid'] .theme-glass-panel.right-6) {
+        right: max(24px, var(--folia-ios-right)) !important;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-testid='grid-list-search-button'] {
+        right: var(--folia-ios-safe-right);
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-ios-top-control].left-0 {
+        padding-left: max(24px, var(--folia-ios-left));
+    }
+
+    html[data-folia-ios-layout='sonnet'] .scratchpad-edge {
+        left: var(--folia-ios-safe-left);
     }
 }

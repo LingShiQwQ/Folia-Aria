@@ -392,15 +392,15 @@ export const findLatestActiveLineIndex = (lines: LyricData['lines'], time: numbe
     findLatestActiveLineIndexIndexed(lines, time);
 // folia-ios-native:end`);
 
-for (const [file, names, relative] of [
-    ['src/components/app/backgroundThrottling/useBackgroundLyricHold.ts', 'observeIosVisibility', '../../../services'],
-    ['src/services/localLibraryAvailability.ts', 'iosPlugin', '.'],
-]) {
-    const target = path.join(REF, file);
-    fs.writeFileSync(target, `import { ${names} } from '${relative}/iosRuntime';\n` + fs.readFileSync(target, 'utf8'));
-}
+const availability = path.join(REF, 'src/services/localLibraryAvailability.ts');
+fs.writeFileSync(availability, "import { iosPlugin } from './iosRuntime';\n" + fs.readFileSync(availability, 'utf8'));
 // iOS 后台 hold（文档第 4(b) 节）：上游只认 Electron 节流接口，iOS 上提前 return，
 // hold 永不生效。没有接口时改用页面可见性驱动同一个 store。
+replaceMobileAnchor('src/components/app/backgroundThrottling/useBackgroundLyricHold.ts',
+`import { setLyricHoldReason } from './backgroundLyricHoldStore';`,
+`import { setLyricHoldReason } from './backgroundLyricHoldStore';
+import { installIosNativePlaybackSync } from '../../../services/iosNativePlayback';
+import { suspendIosFrames } from '../../../utils/frameRateLimiter';`);
 replaceMobileAnchor('src/components/app/backgroundThrottling/useBackgroundLyricHold.ts',
 `        const electron = window.electron;
         if (!electron?.getBackgroundThrottlingState) {
@@ -408,11 +408,10 @@ replaceMobileAnchor('src/components/app/backgroundThrottling/useBackgroundLyricH
         }`,
 `        const electron = window.electron;
         if (!electron?.getBackgroundThrottlingState) {
-            const dispose = observeIosVisibility(hidden => setLyricHoldReason('background', hidden));
-            return () => {
-                dispose();
-                setLyricHoldReason('background', false);
-            };
+            return installIosNativePlaybackSync(held => {
+                setLyricHoldReason('background', held);
+                suspendIosFrames(held);
+            });
         }`);
 for (const name of ['iosMatchDialog.ts', 'iosMatchDialog.css', 'IosMatchExportNotice.tsx']) {
     fs.copyFileSync(path.join(REPO, 'overlay', name), path.join(REF, 'src', 'components', 'modal', name));
@@ -737,6 +736,57 @@ replaceMobileAnchor(bravaisList, '    const classes = [', "    const playOnTap =
 replaceMobileAnchor(bravaisList, '            onClick={() => actions.locate(item.key)}\n            onDoubleClick={() => actions.play(item.key)}',
     '            onClick={() => playOnTap ? actions.play(item.key) : actions.locate(item.key)}\n            onDoubleClick={playOnTap ? undefined : () => actions.play(item.key)}');
 const gridCollection = 'src/library/suites/grid/collection/GridView.tsx';
+// Match the canvas's Motion render pass. A second requestAnimationFrame leaves
+// the per-card falloff one frame behind the finger, including during inertia.
+replaceMobileAnchor(gridCollection, 'import { motion, useMotionValue, animate, AnimatePresence, useDragControls, useIsPresent }',
+    'import { frame, cancelFrame, motion, useMotionValue, animate, AnimatePresence, useDragControls, useIsPresent }');
+replaceMobileAnchor(gridCollection, `        let rafId: number | null = null;
+
+        const update = () => {
+            if (rafId !== null) return;
+            rafId = requestAnimationFrame(() => {
+                rafId = null;`, `        const paintCards = () => {`);
+replaceMobileAnchor(gridCollection, `                focusedIndexRef.current = closestIdx;
+            });
+        };`, `                focusedIndexRef.current = closestIdx;
+        };
+        const update = () => { frame.preRender(paintCards); };`);
+replaceMobileAnchor(gridCollection, 'if (rafId !== null) cancelAnimationFrame(rafId);', 'cancelFrame(paintCards);');
+
+// Only mount cards near the screen. The hex centre can drift half a column
+// and 2/3 of a row before rounding to the next cell. Reserve that drift plus
+// the usual visibility buffer, even for square cards and in landscape.
+const hexViewport = 'src/library/suites/grid/shared/useFoliaHexViewport.ts';
+replaceMobileAnchor(hexViewport, '    coords?: HexGridCoord[];', `    coords?: HexGridCoord[];
+    cardWindow?: { viewportWidth: number; viewportHeight: number; cardWidth: number; cardHeight: number; visibilityBuffer: number };`);
+replaceMobileAnchor(hexViewport, '    coords: customCoords,', '    coords: customCoords,\n    cardWindow,');
+replaceMobileAnchor(hexViewport, '        const nextIndexes = resolveVisibleHexIndexes(', '        const nearby = resolveVisibleHexIndexes(');
+replaceMobileAnchor(hexViewport, '        const fallbackIndex = fallbackIndexRef?.current ?? 0;', `        const cx = (centerCube.x + centerCube.z / 2) * spacingX;
+        const cy = centerCube.z * spacingY;
+        const nextIndexes = cardWindow ? nearby.filter(index => {
+            const coord = coords[index];
+            return Math.abs(coord.baseX - cx) <= (cardWindow.viewportWidth + cardWindow.cardWidth + spacingX) / 2 + cardWindow.visibilityBuffer
+                && Math.abs(coord.baseY - cy) <= (cardWindow.viewportHeight + cardWindow.cardHeight) / 2 + spacingY * 2 / 3 + cardWindow.visibilityBuffer;
+        }) : nearby;
+
+        const fallbackIndex = fallbackIndexRef?.current ?? 0;`);
+replaceMobileAnchor(hexViewport, '}, [coordByKey, coords, fallbackIndexRef,', '}, [cardWindow, coordByKey, coords, fallbackIndexRef,');
+replaceMobileAnchor(gridCollection, '        fallbackIndexRef: focusedIndexRef,', '        fallbackIndexRef: focusedIndexRef,\n        cardWindow: cardFrameOptions,');
+
+// Virtualization isn't deletion. Don't retain a departing ring for a 360ms
+// exit flip or animate newly scrolled cards. Explicit removal still flips.
+replaceMobileAnchor(gridCollection, `                        <AnimatePresence initial={false}>
+                            {memoizedCards}
+                        </AnimatePresence>`, '                        {/* Cull offscreen cards immediately. */}\n                        {memoizedCards}');
+replaceMobileAnchor(gridCollection, '            const animateEntrance = shouldAnimateItemEntrance(String(item.id));',
+    `            const animateEntrance = shouldAnimateItemEntrance(String(item.id))
+                && !isDraggingRef.current && !dragX.isAnimating() && !dragY.isAnimating();`);
+replaceMobileAnchor(gridCollection, "                            willChange: 'transform, opacity',",
+    "                            willChange: isRemovingTrack || animateEntrance ? 'transform, opacity' : undefined,");
+replaceMobileAnchor(gridCollection, '                        <div\n                            aria-hidden="true"\n                            className="absolute inset-0 rounded-xl border shadow-lg theme-polaroid-card flex items-center justify-center"',
+    '                        {isRemovingTrack && <div\n                            aria-hidden="true"\n                            className="absolute inset-0 rounded-xl border shadow-lg theme-polaroid-card flex items-center justify-center"');
+replaceMobileAnchor(gridCollection, '                        </div>\n                    </motion.div>\n                </div>\n            );\n        });',
+    '                        </div>}\n                    </motion.div>\n                </div>\n            );\n        });');
 replaceMobileAnchor(gridCollection, "import { SidePanelList, TrackListItem } from '../../../../components/shared/SidePanelList';",
     `import { SidePanelList, TrackListItem } from '../../../../components/shared/SidePanelList';
 import { isIosNativeRuntime } from '../../../../services/iosLocalMusic';

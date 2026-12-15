@@ -33,7 +33,7 @@ import { installSeekTrace, markSeekCommit } from './seekTrace';
 import { traceIosLifecycle } from './iosLocalMusic';
 import {
     acceptIosPlaybackSnapshot, getIosPlaybackPosition, isIosNativeSource,
-    installIosNativePlaybackSync, IOS_SNAPSHOT_EVENT,
+    IOS_SNAPSHOT_EVENT,
 } from './iosNativePlayback';
 import type { IosPlaybackSnapshot } from './nativePlaybackClock';
 
@@ -310,7 +310,6 @@ async function connectIosAudioBridge(): Promise<(() => void) | null> {
         plugin.addListener(INTERRUPTION_EVENT, (payload: never) => handleInterruption(payload as FoliaInterruption)),
         plugin.addListener(IOS_SNAPSHOT_EVENT, (payload: never) => acceptIosPlaybackSnapshot(payload as IosPlaybackSnapshot)),
     ]);
-    const stopNativeSync = installIosNativePlaybackSync();
     const stopSync = startNowPlayingSync();
     const logPlayback = (event: string) => {
         const { currentSong, playerState } = usePlaybackStore.getState();
@@ -327,7 +326,6 @@ async function connectIosAudioBridge(): Promise<(() => void) | null> {
     noteAudioStep(`桥已装上（mediaSession=${probe().mediaSession}）`);
     return () => {
         stopSync();
-        stopNativeSync();
         stopPlaybackTrace();
         for (const handle of handles) void handle.remove().catch(() => undefined);
         probe().started = false;

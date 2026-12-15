@@ -347,13 +347,34 @@ export const usePlaybackStore = create`);
     replace(decks, "const balancing = usePlaybackStore(state => state.replayGainMode === 'auto');",
         "const balancing = usePlaybackStore(state => state.replayGainMode === 'auto' && !isIosNativeSource(state.audioSrc));");
 
+    // Keep SceneHost and the last composited theme. Pause the existing frame
+    // queue (including Latent's shader callbacks) even with the FPS cap off.
+    const limiter = 'src/utils/frameRateLimiter.ts';
+    imports(limiter, "import type { VisualizerFrameRate } from '../types';", 'isIosPlatform', '../services/iosRuntime');
+    replace(limiter, '    getFrameRate: () => VisualizerFrameRate;',
+        '    setSuspended: (value: boolean) => void;\n    getFrameRate: () => VisualizerFrameRate;');
+    replace(limiter, '    let nextHandle = 1;', '    let suspended = false;\n    let nextHandle = 1;');
+    replace(limiter, 'if (nativeFrameHandle !== null || callbacks.size === 0)', 'if (suspended || nativeFrameHandle !== null || callbacks.size === 0)');
+    replace(limiter, '        getFrameRate: () => frameRate,', `        setSuspended: value => {
+            if (suspended === value) return;
+            suspended = value;
+            if (nativeFrameHandle !== null) nativeCancelAnimationFrame(nativeFrameHandle);
+            nativeFrameHandle = null;
+            lastProcessedTimestamp = 0;
+            scheduleNativeFrame();
+        },
+        getFrameRate: () => frameRate,`);
+    replace(limiter, 'let installedLimiter: FrameRateLimitedRaf | null = null;',
+        `let installedLimiter: FrameRateLimitedRaf | null = null;
+export const suspendIosFrames = (held: boolean) => {
+    if (isIosPlatform()) installedLimiter?.setSuspended(held);
+};`);
+    for (const rate of ['frameRate', 'initialFrameRate']) {
+        replace(limiter, `if (${rate} === 'off') {\n        restoreGlobalVisualizerFrameRateLimiter();`,
+            `if (${rate} === 'off' && !isIosPlatform()) {\n        restoreGlobalVisualizerFrameRateLimiter();`);
+    }
+
     const app = 'src/App.tsx';
-    // Paused still animates the Latent shaders. Dispose the scene while the
-    // app is out of sight, keeping the player, queue and seek state mounted.
-    replace(app, '    const backgroundLyricHeld = useBackgroundLyricHoldStore(state => state.held);',
-        `    const backgroundLyricHeld = useBackgroundLyricHoldStore(state => state.held);
-    const iosBackgrounded = useBackgroundLyricHoldStore(state => state.background);`);
-    replace(app, '{shouldMountVisualizer && <SceneHost', '{shouldMountVisualizer && !iosBackgrounded && <SceneHost');
     imports(app, "import { useWebEngineYield } from './components/hifi/useWebEngineYield';",
         'hasIosNativePlayback, isIosNativeSource, seekIosPlayback, setIosPlaybackVolume, useIosNativeQueue', './services/iosNativePlayback');
     replace(app, '        const clampedVolume = clampMediaVolume(targetVolume);',

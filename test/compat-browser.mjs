@@ -346,11 +346,64 @@ try {
         assert.deepEqual(await surface.locator('[data-subtitle-track]').allTextContents(), ['zhong duan', '测试译文']);
     };
     await checkRows();
-    await page.evaluate(() => document.dispatchEvent(new Event('pause')));
-    await page.waitForFunction(() => !document.querySelector('[data-testid="player-visual-surface"] > *'));
-    await page.evaluate(() => document.dispatchEvent(new Event('resume')));
+    const restored = await surface.evaluate(async element => {
+        const scene = element.firstElementChild;
+        const canvases = [...element.querySelectorAll('canvas')];
+        const mock = window.__mockNativeAudio;
+        const audio = window.Capacitor.Plugins.FoliaAudio;
+        const snapshot = audio.getSnapshot;
+        const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+        const progress = () => Number(document.querySelector('[data-folium-part="progress.track"] input').value);
+        document.dispatchEvent(new Event('pause'));
+        mock.visibility(false);
+        mock.completeSeek(9);
+        const frames = [];
+        requestAnimationFrame(() => frames.push(progress()));
+        const cancelled = requestAnimationFrame(() => frames.push(-1));
+        cancelAnimationFrame(cancelled);
+        await delay(80);
+        const hidden = { frames: frames.length, connected: scene.isConnected };
+        let release;
+        const pending = new Promise(resolve => { release = resolve; });
+        audio.getSnapshot = async () => { await pending; return snapshot(); };
+        document.dispatchEvent(new Event('resume'));
+        mock.visibility(true);
+        await delay(80);
+        const waiting = frames.length;
+        release();
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        audio.getSnapshot = snapshot;
+        return { hidden, waiting, frames, retained: element.firstElementChild === scene && canvases.every(c => c.isConnected) };
+    });
+    assert.deepEqual(restored, { hidden: { frames: 0, connected: true }, waiting: 0, frames: [9], retained: true });
     await checkRows();
-    console.log('Combined LRC retains both subtitle rows across scene suspension and resume');
+    console.log('Scene retained, first resumed frame uses the refreshed clock and both subtitle rows');
+    const recovery = await page.evaluate(async () => {
+        const audio = window.Capacitor.Plugins.FoliaAudio;
+        const snapshot = audio.getSnapshot;
+        const visibility = window.__mockNativeAudio.visibility;
+        const pending = [];
+        audio.getSnapshot = () => new Promise(resolve => pending.push(() => resolve(snapshot())));
+        visibility(false);
+        visibility(true);
+        visibility(false);
+        visibility(true);
+        let painted = false;
+        requestAnimationFrame(() => { painted = true; });
+        pending[0]();
+        await new Promise(resolve => setTimeout(resolve, 70));
+        const staleReleased = painted;
+        // Leave the second snapshot pending. A lost bridge response must not
+        // hang the UI. Timers still run while the animation queue is held.
+        const recovered = await Promise.race([
+            new Promise(resolve => requestAnimationFrame(() => resolve(true))),
+            new Promise(resolve => setTimeout(() => resolve(false), 2000)),
+        ]);
+        audio.getSnapshot = snapshot;
+        pending[1]();
+        return { staleReleased, recovered };
+    });
+    assert.deepEqual(recovery, { staleReleased: false, recovered: true });
     const progress = page.locator('[data-folium-part="progress.track"] input[type=range]').first();
     const box = await progress.boundingBox();
     assert.ok(box);
@@ -363,7 +416,7 @@ try {
     await drag(18);
     await page.waitForFunction(() => window.__mockNativeAudio.state().seek?.target === 18);
     assert.equal(Number(await progress.inputValue()), 18);
-    assert.ok(await page.evaluate(() => window.__mockNativeAudio.state().position === 10));
+    assert.ok(await page.evaluate(() => window.__mockNativeAudio.state().position === 9));
     await drag(6);
     await page.waitForFunction(() => window.__mockNativeAudio.state().seek?.target === 6);
     assert.equal(Number(await progress.inputValue()), 6);
@@ -374,6 +427,19 @@ try {
     await page.evaluate(() => window.__mockNativeAudio.completeSeek(5.9, 'cancelled'));
     await page.waitForFunction(() => Number(document.querySelector('[data-folium-part="progress.track"] input').value) === 5.9);
     console.log('Progress shows each latest target, accepts the actual landing, and recovers on cancellation');
+
+    const cdp = await context.newCDPSession(page);
+    await page.setViewportSize({ width: 932, height: 430 });
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { left: 59, right: 59, bottom: 21, top: 0 } });
+    await page.waitForFunction(() => {
+        const stage = document.querySelector('[data-testid="player-visual-surface"]')?.getBoundingClientRect();
+        const back = document.querySelector('[data-ios-top-control].left-6')?.getBoundingClientRect();
+        return stage?.left === 0 && stage.width === 932 && back?.left >= 59;
+    });
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: {} });
+    await cdp.detach();
+    await page.setViewportSize({ width: 430, height: 932 });
+    console.log('Landscape stage spans the viewport and back control clears the simulated inset');
 
     await page.getByRole('button', {name:'展开歌曲卡片'}).click();
     await page.getByRole('button', {name:'本地', exact:true}).click();
