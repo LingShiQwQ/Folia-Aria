@@ -38,6 +38,8 @@ import {
 import { useAppViewStore } from '../stores/useAppViewStore';
 import { PlayerState, type LocalSong, type LyricData, type SongResult } from '../types';
 import { parseLyricsByFormat } from '../utils/lyrics/parserCore';
+import { resolveLocalSongLyrics } from '../utils/lyrics/localSongLyrics';
+import { useLyricSettingsStore } from '../stores/useLyricSettingsStore';
 import { findLatestActiveLineIndex } from '../utils/appPlaybackHelpers';
 import { importIosNativeLibrary } from '../services/localMusicService';
 import { readLocalSongs } from '../services/repositories/localSongRepository';
@@ -570,7 +572,7 @@ async function playImportedSong(): Promise<void> {
             return;
         }
         importedSongId = song.id;
-        const parsed = song.localLyricsContent ? parseLyricsByFormat('lrc', song.localLyricsContent) : null;
+        const { lyrics: parsed } = await resolveLocalSongLyrics(song, useLyricSettingsStore.getState().localLyricsPriority);
         if (!parsed?.lines?.length) {
             setReadout(IMPORT_READOUTS.play, `导入曲播放 结果: 未达成 曲库记录里的歌词解析不出行 ${song.fileName}`);
             return;

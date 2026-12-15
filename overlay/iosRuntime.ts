@@ -21,17 +21,29 @@ export function nativeTransportEnabled() {
 
 export function observeIosVisibility(update: (hidden: boolean) => void) {
     let previous: boolean | undefined;
+    let scenePaused = false;
     const sync = () => {
-        const hidden = document.visibilityState === 'hidden';
+        const hidden = scenePaused || document.visibilityState === 'hidden';
         if (previous === hidden) return;
         previous = hidden;
         update(hidden);
     };
+    // Capacitor forwards UIScene changes independently of WKWebView visibility.
+    // A media element's own pause must never suspend the whole player.
+    const sceneChanged = (event: Event) => {
+        if (event.target !== document) return;
+        scenePaused = event.type === 'pause';
+        sync();
+    };
     const restore = (event: PageTransitionEvent) => { if (event.persisted) sync(); };
+    document.addEventListener('pause', sceneChanged);
+    document.addEventListener('resume', sceneChanged);
     document.addEventListener('visibilitychange', sync);
     window.addEventListener('pageshow', restore);
     sync();
     return () => {
+        document.removeEventListener('pause', sceneChanged);
+        document.removeEventListener('resume', sceneChanged);
         document.removeEventListener('visibilitychange', sync);
         window.removeEventListener('pageshow', restore);
     };

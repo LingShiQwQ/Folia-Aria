@@ -34,7 +34,7 @@ try {
         }
         return url.href.startsWith(base) ? route.continue() : route.abort();
     });
-    await context.addInitScript(({ lyric, forceWeb }) => {
+    await context.addInitScript(({ lyric, forceWeb, netease }) => {
         window.__clients = [];
         window.__ready = [];
         window.webkit = { messageHandlers: { foliaReady: { postMessage: value => window.__ready.push(value) } } };
@@ -50,6 +50,8 @@ try {
         let seekSerial = 0;
         localStorage.setItem('player_loop_mode', 'off');
         localStorage.setItem('enable_now_playing_stage', 'true');
+        if (!forceWeb) localStorage.setItem('local_replaygain_mode', 'auto');
+        if (netease && !localStorage.getItem('subtitle_overlay_layout')) localStorage.setItem('subtitle_overlay_layout', 'translation');
         const listeners = new Map();
         const reads = [];
         const calls = [];
@@ -79,7 +81,7 @@ try {
         };
         const publish = () => {
             const snapshot = payload();
-            if (!releaseLoad) event('folia-audio-snapshot', snapshot);
+            if (visible && !releaseLoad) event('folia-audio-snapshot', snapshot);
             return snapshot;
         };
         const load = (row, automatic = false) => {
@@ -189,7 +191,12 @@ try {
                         }
                         if (pathname === '/api/song/lyric' && searchParams.get('id') === '3') {
                             window.__matchReads.push(pathname);
-                            return ok({ lrc: { lyric: '[00:01.00]NetEase fixture\n[00:04.00]Second line' } });
+                            return ok({
+                                lrc: { lyric: '[00:01.00]NetEase fixture\n[00:04.00]第二句' },
+                                tlyric: { lyric: '[00:01.00]首句译文\n[00:04.00]第二句译文' },
+                                romalrc: searchParams.get('rv') === '1'
+                                    ? { lyric: '[00:01.00]first line\n[00:04.00]di er ju' } : undefined,
+                            });
                         }
                         throw new Error('Unexpected request ' + url);
                     },
@@ -280,7 +287,7 @@ try {
                 throw new Error('Adopting another item');
             }
         }
-    }, { lyric, forceWeb });
+    }, { lyric: lyric.replace('中段', '中段\n[00:08.00]zhong duan\n[00:08.00]测试译文'), forceWeb, netease });
     const page = await context.newPage();
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -328,6 +335,22 @@ try {
         window.__mockNativeAudio.completeSeek(10);
     });
     await page.waitForFunction(() => /t=10.00\|paused=1\|.*中段/.test(document.querySelector('#debug-state')?.textContent));
+    const surface = page.locator('[data-testid="player-visual-surface"]');
+    const checkRows = async () => {
+        await page.waitForFunction(() => {
+            const panel = document.querySelector('[data-testid="player-visual-surface"] [data-ios-subtitles]');
+            if (!panel || Number(getComputedStyle(panel).opacity) < 0.1) return false;
+            const bar = document.querySelector('[data-ponder="player-bar"]');
+            return !bar || panel.getBoundingClientRect().bottom <= bar.getBoundingClientRect().top;
+        });
+        assert.deepEqual(await surface.locator('[data-subtitle-track]').allTextContents(), ['zhong duan', '测试译文']);
+    };
+    await checkRows();
+    await page.evaluate(() => document.dispatchEvent(new Event('pause')));
+    await page.waitForFunction(() => !document.querySelector('[data-testid="player-visual-surface"] > *'));
+    await page.evaluate(() => document.dispatchEvent(new Event('resume')));
+    await checkRows();
+    console.log('Combined LRC retains both subtitle rows across scene suspension and resume');
     const progress = page.locator('[data-folium-part="progress.track"] input[type=range]').first();
     const box = await progress.boundingBox();
     assert.ok(box);
@@ -400,6 +423,10 @@ try {
     const applyBox = await apply.boundingBox();
     assert.ok(applyBox.height >= 44 && applyBox.y + applyBox.height <= 380);
     await page.waitForFunction(path => window.__matchReads.includes(path), netease ? '/api/song/lyric' : '/v1/lyrics/get');
+    if (netease) {
+        await lyrics.getByText('di er ju', { exact: true }).waitFor();
+        await lyrics.getByText('第二句译文', { exact: true }).waitFor();
+    }
     const loadsBefore = await page.evaluate(() => window.__mockNativeAudio.calls.filter(row => row[0] === 'load').length);
     await apply.click();
     await lyrics.waitFor({state:'hidden'});
@@ -411,6 +438,8 @@ try {
     if (netease) {
         assert.equal(writes[2].removeCover, true);
         assert.match(writes.at(-1).lyrics, /NetEase fixture/);
+        assert.match(writes.at(-1).lyrics, /第二句译文/);
+        assert.match(writes.at(-1).lyrics, /di er ju/);
     }
     assert.match(writes.at(-1).lyrics,/\[00:/);
     assert.equal(await page.evaluate(() => window.__mockNativeAudio.calls.filter(row => row[0] === 'load').length), loadsBefore);
@@ -447,11 +476,18 @@ try {
         });
     });
     await page.setViewportSize({width:430,height:932});
+    await page.evaluate(() => localStorage.setItem('subtitle_overlay_layout', 'translation'));
     await page.reload();
     await page.waitForFunction(() => !!window.__foliaIosPlayLocal);
+    assert.equal(await page.evaluate(() => localStorage.getItem('subtitle_overlay_layout')), 'translation');
     const saved = await persistedLyrics();
     assert.equal(saved.matchedLyricsSource, netease ? 'netease' : 'amll');
     assert.ok(saved.matchedLyrics.lines.length);
+    if (netease) {
+        const second = saved.matchedLyrics.lines.find(line => line.fullText === '第二句');
+        assert.equal(second?.translation, '第二句译文');
+        assert.equal(second?.romanization, 'di er ju');
+    }
     assert.equal(saved.nativeAudioRef, 'm2-sync.wav');
     console.log('Reload finds the match under the same local track ID with the original audio reference');
     assert.deepEqual(errors, []);

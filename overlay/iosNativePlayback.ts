@@ -65,6 +65,7 @@ let requestSequence = 0;
 let lastError = '';
 let sourceSubscribed = false;
 let resyncing = false;
+let backgrounded = false;
 
 function trackInfo(song: SongResult, ref = song.iosAudioRef) {
     return {
@@ -251,9 +252,13 @@ export function installIosNativePlaybackSync(): () => void {
             publish();
         });
     };
-    const dispose = observeIosVisibility(hidden => { if (!hidden) refresh(); });
+    const dispose = observeIosVisibility(hidden => {
+        backgrounded = hidden;
+        if (!hidden) refresh();
+    });
     return () => {
         ++revision;
+        backgrounded = false;
         resyncing = false;
         dispose();
     };
@@ -339,7 +344,7 @@ export function useIosNativeQueue(
     useEffect(() => {
         if (!isIosNativeSource(source)) return;
         const reconcile = () => {
-            if (document.visibilityState === 'hidden' || resyncing || !hasIosNativePlayback()) return;
+            if (backgrounded || resyncing || !hasIosNativePlayback()) return;
             const snapshot = clock.snapshot;
             if (!snapshot || selected?.generation === undefined) return;
             const { currentSong, playQueue, isFmMode } = usePlaybackStore.getState();

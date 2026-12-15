@@ -314,7 +314,11 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
             }
         }
-        notifyListeners(Self.snapshotEvent, data: snapshot)
+        // AVPlayer and Now Playing own background playback. The page pulls a
+        // fresh snapshot on resume, including any intervening queue changes.
+        if !native.backgrounded {
+            notifyListeners(Self.snapshotEvent, data: snapshot)
+        }
     }
 
     private func statusPayload() -> [String: Any] {
@@ -468,6 +472,7 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
             default: break
             }
         }
+        if handled && native.backgrounded { return }
         var data: [String: Any] = ["command": name, "handledNative": handled]
         if let position = position {
             data["position"] = position

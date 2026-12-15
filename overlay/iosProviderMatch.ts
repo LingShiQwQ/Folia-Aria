@@ -2,7 +2,7 @@ import { iosPlugin } from './iosRuntime.ts';
 import type { Artist, LyricProviderSource, SongResult } from '../types';
 import type { LyricSourceAccess, LyricMatchSearchTarget } from '../utils/lyrics/lyricSources';
 import { buildLyricSearchQuery, normalizeSongTitleForLyricSearch } from '../utils/lyrics/searchQuery';
-import { parseLyricsAsync } from '../utils/lyrics/workerClient';
+import { LyricParserFactory } from '../utils/lyrics/LyricParserFactory';
 import { calculateMatchScoreDetails, normalizeLyricMatchText } from '../utils/lyrics/matchScore';
 import { rankNeteaseSongs, readNeteaseSongs, type NeteaseReply } from './neteaseSearch';
 
@@ -89,23 +89,30 @@ export async function searchIosProvider(source: Source, text: string, limit: num
 }
 
 export async function fetchIosProviderLyrics(source: Source, song: SongResult) {
-    let text: string | undefined, translation: string | undefined;
+    let text: string | undefined, translation: string | undefined, romanization: string | undefined;
     if (source === 'qq') {
         const mid = song.qqMid || (song.sourceRef?.kind === 'online' ? song.sourceRef.mediaId : undefined);
         if (!mid) throw new Error('Missing QQ song MID');
-        const reply = await query<{ code: number; retcode?: number; lyric?: string; trans?: string }>('qq', 'lyric/fcgi-bin/fcg_query_lyric_new.fcg',
-            { songmid: String(mid), format: 'json', nobase64: '1' });
+        const reply = await query<{ code: number; retcode?: number; lyric?: string; trans?: string; roma?: string }>('qq', 'lyric/fcgi-bin/fcg_query_lyric_new.fcg',
+            { songmid: String(mid), format: 'json', nobase64: '1', roma: '1' });
         if (reply.retcode) throw new Error('QQ lyric request failed: ' + reply.retcode);
         text = reply.lyric;
         translation = reply.trans;
+        if (typeof reply.roma === 'string') romanization = reply.roma;
     } else {
-        const reply = await query<{ code: number; nolyric?: boolean; lrc?: { lyric: string }; tlyric?: { lyric: string } }>('netease', 'api/song/lyric',
-            { id: String(song.id), lv: '1', tv: '1' });
+        type Track = { lyric: string };
+        const reply = await query<{ code: number; nolyric?: boolean; lrc?: Track; tlyric?: Track; romalrc?: Track }>('netease', 'api/song/lyric',
+            { id: String(song.id), lv: '1', tv: '1', rv: '1' });
         if (reply.nolyric) return { lyrics: null, isPureMusic: true };
         text = reply.lrc?.lyric;
         translation = reply.tlyric?.lyric;
+        romanization = reply.romalrc?.lyric;
     }
-    return { lyrics: text ? await parseLyricsAsync('lrc', text, translation) : null, isPureMusic: false };
+    // The local adapter handles both separate tracks and interleaved same-time LRC.
+    const lyrics = text ? await LyricParserFactory.parse({
+        type: 'local', lrcContent: text, tLrcContent: translation, rLrcContent: romanization,
+    }) : null;
+    return { lyrics, isPureMusic: false };
 }
 
 export async function fetchIosProviderCover(raw: string): Promise<Blob | null> {

@@ -22,6 +22,31 @@ html[data-folia-ios-layout='sonnet'] .dock-companion.is-docked {
     margin-bottom: var(--ios-bar-lift);
 }
 
+/* 字幕跟随播放条的安全区和拖动基线。展开时补上面板和快捷行的额外高度。 */
+html[data-folia-ios-layout='sonnet'] [data-testid='player-visual-surface'] [data-ios-subtitles] {
+    margin-bottom: calc(var(--ios-bar-lift) + var(--ios-subtitle-lift, 0px));
+    padding-inline: max(16px, var(--folia-ios-left), var(--folia-ios-right));
+    overflow-wrap: anywhere;
+}
+
+html[data-folia-ios-layout='sonnet'] [data-ios-subtitles='raised'] {
+    --ios-subtitle-lift: 84px;
+}
+
+html[data-folia-ios-layout='sonnet'][data-capsule='quick'] [data-ios-subtitles='raised'] {
+    --ios-subtitle-lift: 148px;
+}
+
+/* 矮屏展开后，底栏上方正好是主歌词，改用上方留白。 */
+@media (max-height: 640px) {
+    html[data-folia-ios-layout='sonnet'] [data-testid='player-visual-surface'] [data-ios-subtitles='raised'] {
+        top: var(--folia-ios-top);
+        bottom: auto !important;
+        margin-bottom: 0;
+        padding-inline: max(68px, calc(var(--folia-ios-left) + 52px), calc(var(--folia-ios-right) + 52px));
+    }
+}
+
 /* 匹配等待时在胶囊内显示细线，保留原提示文本供辅助技术读取。 */
 html[data-folia-ios-layout='sonnet']:not([data-capsule='none']):has([data-ponder='player-bar']) [data-ios-status='matching'] {
     position: absolute;

@@ -38,6 +38,32 @@ test('availability follows plugin injection and visibility subscriptions detach'
     assert.deepEqual(observations, [false, true, false, true, false]);
 });
 
+test('scene and page must both resume before restarting playback UI', t => {
+    globalThis.window = new EventTarget();
+    globalThis.document = new EventTarget();
+    t.after(() => {
+        delete globalThis.window;
+        delete globalThis.document;
+    });
+    document.visibilityState = 'visible';
+    const observations = [];
+    const dispose = observeIosVisibility(hidden => observations.push(hidden));
+    const event = name => document.dispatchEvent(new Event(name));
+    event('pause');
+    event('visibilitychange');
+    event('resume');
+    document.visibilityState = 'hidden';
+    event('visibilitychange');
+    event('pause');
+    event('resume');
+    assert.deepEqual(observations, [false, true, false, true]);
+    document.visibilityState = 'visible';
+    event('visibilitychange');
+    dispose();
+    event('pause');
+    assert.deepEqual(observations, [false, true, false, true, false]);
+});
+
 test('rejects unknown, changed or privileged Folium clients', () => {
     const id = 'sample-aurora-visualizer';
     const manifest = { id, folium: 1, client: 'client.mjs' };

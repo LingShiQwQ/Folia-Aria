@@ -1,6 +1,22 @@
 export function patchOnlineMatch(replace) {
     const lyricDir = 'src/components/modal/lyric-match/';
     const lyrics = lyricDir + 'LyricMatchWindow.tsx';
+    const preview = lyricDir + 'LyricPreviewPanel.tsx';
+    replace(preview, "    let subLineText = '';",
+        `    const shownLine = currentLine ?? lyricData.lines[0];
+    const romanization = shownLine?.romanization?.trim();
+    const showRomanization = romanization && romanization !== shownLine?.fullText.trim()
+        && romanization !== shownLine?.translation?.trim();
+    let subLineText = '';`);
+    replace(preview, '                        {/* 第二行：翻译或下一句 (带有行切换淡入淡出动效) */}',
+        `                        {showRomanization && (
+                            <p data-subtitle-track="romanization" className="w-full truncate text-xs leading-5 opacity-80">
+                                {romanization}
+                            </p>
+                        )}
+                        {/* Prefer the current line's tracks to an unrelated next line. */}`);
+    replace(preview, 'className="w-full h-5 flex items-center justify-center overflow-hidden mt-1.5"',
+        'hidden={!!showRomanization && !isTranslation} className="w-full h-5 flex items-center justify-center overflow-hidden mt-1.5"');
     const metadata = 'src/components/modal/LocalSongMetadataMatchDialog.tsx';
     replace(lyrics, "import { useTranslation } from 'react-i18next';",
         "import { useTranslation } from 'react-i18next';\nimport { useIosMatchDialog } from '../iosMatchDialog';");

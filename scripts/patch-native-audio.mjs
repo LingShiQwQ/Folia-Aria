@@ -202,6 +202,13 @@ export const usePlaybackStore = create`);
                         iosQueueItemId: lastSong.iosQueueItemId,
                     });`);
     const stage = root + 'useStagePlaybackController.ts';
+    // External stage sockets can otherwise keep reconnecting behind local music.
+    imports(stage, "import { usePlaybackStore } from '../../../stores/usePlaybackStore';",
+        'useBackgroundLyricHoldStore', '../backgroundThrottling/backgroundLyricHoldStore');
+    replace(stage, '    const stageSource: StageSource | null = isElectronWindow',
+        `    const backgrounded = useBackgroundLyricHoldStore(state => state.background);
+    const suspendStage = backgrounded && isIosNativeSource(audioSrc) && activePlaybackContext !== 'stage';
+    const stageSource: StageSource | null = suspendStage ? null : isElectronWindow`);
     imports(stage, "import { useCallback, useEffect, useRef, useState } from 'react';",
         'getIosConfirmedPlaybackPosition, getIosPlaybackPosition, getIosQueueItemId, isIosNativeSource', '../../../services/iosNativePlayback');
     replace(stage, 'type RoutedPlaybackSnapshot = PlaybackSnapshot & { route?: PlaybackRoute };',
@@ -334,7 +341,19 @@ export const usePlaybackStore = create`);
     replace(yieldWeb, "        if (route === 'hifi') yieldWebEngine(ports);", "        if (route === 'hifi' || route === 'ios') yieldWebEngine(ports);");
     replace(yieldWeb, "console.info('[HiFi] the Web engine yielded to mpv',", "console.info('[Playback] yielded the Web audio decks',");
 
+    const decks = 'src/services/automix/useAutomixDecks.ts';
+    imports(decks, "import { usePlaybackStore, type TransitionDisplay } from '../../stores/usePlaybackStore';",
+        'isIosNativeSource', '../iosNativePlayback');
+    replace(decks, "const balancing = usePlaybackStore(state => state.replayGainMode === 'auto');",
+        "const balancing = usePlaybackStore(state => state.replayGainMode === 'auto' && !isIosNativeSource(state.audioSrc));");
+
     const app = 'src/App.tsx';
+    // Paused still animates the Latent shaders. Dispose the scene while the
+    // app is out of sight, keeping the player, queue and seek state mounted.
+    replace(app, '    const backgroundLyricHeld = useBackgroundLyricHoldStore(state => state.held);',
+        `    const backgroundLyricHeld = useBackgroundLyricHoldStore(state => state.held);
+    const iosBackgrounded = useBackgroundLyricHoldStore(state => state.background);`);
+    replace(app, '{shouldMountVisualizer && <SceneHost', '{shouldMountVisualizer && !iosBackgrounded && <SceneHost');
     imports(app, "import { useWebEngineYield } from './components/hifi/useWebEngineYield';",
         'hasIosNativePlayback, isIosNativeSource, seekIosPlayback, setIosPlaybackVolume, useIosNativeQueue', './services/iosNativePlayback');
     replace(app, '        const clampedVolume = clampMediaVolume(targetVolume);',

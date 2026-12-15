@@ -25,7 +25,8 @@ import {
     usePlaybackStore,
 } from '../stores/usePlaybackStore';
 import { PlayerState, type LocalSong } from '../types';
-import { parseLyricsByFormat } from '../utils/lyrics/parserCore';
+import { resolveLocalSongLyrics } from '../utils/lyrics/localSongLyrics';
+import { useLyricSettingsStore } from '../stores/useLyricSettingsStore';
 import { getAudioFromLocalSong } from '../services/localMusicService';
 import { readLocalSongs } from '../services/repositories/localSongRepository';
 import { installSeekTrace, markSeekCommit } from './seekTrace';
@@ -210,12 +211,10 @@ async function stepQueue(delta: number): Promise<string> {
     if (!song?.nativeAudioRef) return `下一首不是本地导入曲目（${target.name}）`;
     const src = await getAudioFromLocalSong(song);
     if (!src) return `取不到 ${song.fileName} 的可播资源`;
-    const parsed = song.localLyricsContent ? parseLyricsByFormat('lrc', song.localLyricsContent) : null;
+    const resolved = await resolveLocalSongLyrics(song, useLyricSettingsStore.getState().localLyricsPriority);
     const durationSec = song.duration > 0 ? song.duration / 1000 : target.durationMs / 1000;
-    if (parsed?.lines?.length) {
-        setLyricsState(parsed);
-        setActiveLocalLyricsSource('local');
-    }
+    setLyricsState(resolved.lyrics);
+    setActiveLocalLyricsSource(resolved.source);
     setCurrentSong(target);
     setDuration(durationSec);
     setAudioSrc(src);

@@ -341,6 +341,28 @@ fs.writeFileSync(path.join(REF, progressBar),
     "import { markSeekRelease } from '../services/seekTrace';\n" +
     "import { isIosNativeRuntime } from '../services/iosLocalMusic';\n" + progressSource);
 patchNativeAudio(replaceMobileAnchor);
+// The stage already shows the original. Use the two subtitle rows for the
+// alternate tracks, including upgrades where upstream saved its single-row
+// default on first launch. A later choice of just translation must stick.
+const typography = 'src/stores/useTypographySettingsStore.ts';
+replaceMobileAnchor(typography,
+    "    return getStoredBoolean(SHOW_SUBTITLE_TRANSLATION_STORAGE_KEY, true) ? 'translation' : 'none';",
+    `    if (localStorage.getItem(SHOW_SUBTITLE_TRANSLATION_STORAGE_KEY) === null) return 'both';
+    return getStoredBoolean(SHOW_SUBTITLE_TRANSLATION_STORAGE_KEY, true) ? 'translation' : 'none';`);
+replaceMobileAnchor(typography,
+    '    const saved = parseSubtitleOverlayLayout(localStorage.getItem(SUBTITLE_OVERLAY_LAYOUT_STORAGE_KEY));',
+    `    const saved = parseSubtitleOverlayLayout(localStorage.getItem(SUBTITLE_OVERLAY_LAYOUT_STORAGE_KEY));
+    const migration = 'folia_ios_subtitle_rows_v1';
+    if (!localStorage.getItem(migration)) {
+        setStoredString(migration, '1');
+        if ((!saved || saved === 'translation')
+            && localStorage.getItem(SUBTITLE_CONTENT_MODE_STORAGE_KEY) === null
+            && localStorage.getItem(SHOW_SUBTITLE_TRANSLATION_STORAGE_KEY) === null) {
+            const layout = 'romanization+translation';
+            setStoredString(SUBTITLE_OVERLAY_LAYOUT_STORAGE_KEY, layout);
+            return layout;
+        }
+    }`);
 // Lower the iOS canvas/WebGL default while leaving saved choices and per-style
 // overrides to the upstream settings store.
 replaceMobileAnchor('src/utils/lyricRenderQuality.ts',
@@ -398,6 +420,18 @@ for (const name of ['iosMatchDialog.ts', 'iosMatchDialog.css', 'IosMatchExportNo
 patchOnlineMatch(replaceMobileAnchor);
 
 if (sonnetLayout) {
+    const subtitles = 'src/components/visualizer/VisualizerSubtitleOverlay.tsx';
+    // The second row already has its own opacity. Avoid stacking that on
+    // top of both a muted foreground and a faint default overlay.
+    replaceMobileAnchor(typography, 'const parsed = saved ? parseFloat(saved) : 0.6;',
+        'const parsed = saved ? parseFloat(saved) : 0.9;');
+    replaceMobileAnchor(subtitles,
+        '                                                color: theme.secondaryColor,',
+        '                                                color: isUpcomingRow ? theme.secondaryColor : theme.primaryColor,');
+    replaceMobileAnchor(subtitles,
+        '                    animate={{ opacity: yieldsToDock ? 0 : resolvedOpacity, y: 0 }}',
+        `                    data-ios-subtitles={yieldsToDock ? 'raised' : 'normal'}
+                    animate={{ opacity: yieldsToDock && !rows.length ? 0 : resolvedOpacity, y: 0 }}`);
     for (const name of ['iosSonnet', 'iosBase', 'iosPlayer', 'iosLibrary', 'iosLandscape', 'iosDialogs']) {
         fs.copyFileSync(path.join(REPO, 'overlay', name + '.css'), path.join(REF, 'src', name + '.css'));
     }

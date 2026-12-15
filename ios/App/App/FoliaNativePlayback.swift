@@ -384,7 +384,7 @@ final class FoliaNativePlayback {
     }
 
     // Transport, end-of-item, and seek callbacks remain active without Web UI ticks.
-    private var backgrounded = false
+    private(set) var backgrounded = false
 
     func setBackgrounded(_ value: Bool) {
         guard value != backgrounded else { return }
