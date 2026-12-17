@@ -1,0 +1,45 @@
+[data-ios-queue-row] {
+    touch-action: pan-y;
+}
+
+/* 只接管触屏交互，鼠标悬停仍用上游的紧凑按钮。 */
+[data-ios-queue-actions] {
+    gap: 0;
+    margin-left: 0;
+    opacity: 1;
+    transition: width 160ms ease-out;
+}
+
+[data-ios-queue-actions='drag'] {
+    transition: none;
+}
+
+[data-ios-queue-row='closed'] [data-ios-queue-actions] {
+    pointer-events: none;
+}
+
+[data-ios-queue-actions] button {
+    width: 44px;
+    height: 44px;
+    color: var(--st-t1);
+    background: var(--st-fill);
+    border: 2px solid transparent;
+    background-clip: padding-box;
+    border-radius: 12px;
+}
+
+[data-ios-queue-actions] svg {
+    width: 19px;
+    height: 19px;
+}
+
+[data-ios-queue-actions] > :last-child button {
+    color: var(--pn-like);
+    background-color: color-mix(in srgb, currentColor 15%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    [data-ios-queue-actions] {
+        transition: none;
+    }
+}

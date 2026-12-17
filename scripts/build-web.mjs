@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { patchNativeAudio } from './patch-native-audio.mjs';
 import { patchOnlineMatch } from './patch-online-match.mjs';
+import { patchLibraryMotion } from './patch-library-motion.mjs';
 import { installBuiltins } from './ios-folium.mjs';
 import { webDigest } from './sign-web.mjs';
 
@@ -112,6 +113,7 @@ const sonnetPatch = sonnetLayout
     : '';
 const lifecyclePatch = `// ${LIFECYCLE_MARKER}:begin
 import './iosTopControls.css';
+import './iosLibraryMotion.css';
 import { iosPlugin, isIosPlatform } from './services/iosRuntime';
 import { installIosLifecycleTrace, isIosNativeRuntime } from './services/iosLocalMusic';
 if (isIosNativeRuntime()) document.documentElement.dataset.foliaIos = 'true';
@@ -418,6 +420,19 @@ for (const name of ['iosMatchDialog.ts', 'iosMatchDialog.css', 'IosMatchExportNo
 }
 patchOnlineMatch(replaceMobileAnchor);
 
+const queueTab = 'src/components/panelTab/QueueTab.tsx';
+for (const name of ['useQueueSwipe.ts', 'iosQueueSwipe.css']) {
+    fs.copyFileSync(path.join(REPO, 'overlay', name), path.join(REF, 'src/components/panelTab', name));
+}
+replaceMobileAnchor(queueTab, "import React from 'react';",
+    "import React from 'react';\nimport { useQueueSwipe } from './useQueueSwipe';");
+replaceMobileAnchor(queueTab, '    const song = playQueue[index];',
+    '    const song = playQueue[index];\n    const swipe = useQueueSwipe(song.iosQueueItemId ?? song);');
+replaceMobileAnchor(queueTab, '            style={style}\n            onClick={() => onPlaySong(song, playQueue)}',
+    '            style={style}\n            {...swipe.row}\n            onClick={() => onPlaySong(song, playQueue)}');
+replaceMobileAnchor(queueTab, '<div className="st-t-fast flex w-0 shrink-0',
+    '<div {...swipe.actions} className="st-t-fast flex w-0 shrink-0');
+
 if (sonnetLayout) {
     const subtitles = 'src/components/visualizer/VisualizerSubtitleOverlay.tsx';
     // The second row already has its own opacity. Avoid stacking that on
@@ -604,17 +619,11 @@ const bravaisStage = 'src/library/suites/bravais/BravaisStage.tsx';
 const bravaisConstants = 'src/library/suites/bravais/bravaisConstants.ts';
 replaceMobileAnchor(bravaisConstants, 'export const BRAVAIS_OVERSCAN = 420;', 'export const BRAVAIS_OVERSCAN = 240;');
 replaceMobileAnchor(bravaisConstants, 'export const BRAVAIS_CULL_EDGE_MARGIN = 160;', 'export const BRAVAIS_CULL_EDGE_MARGIN = 100;');
-// On 3x phones a regular tile just over the 512px threshold otherwise jumps
-// to 1024px. Keep the higher step for the expanded card and the album mosaic.
-const bravaisTile = 'src/library/suites/bravais/BravaisTile.tsx';
-replaceMobileAnchor(bravaisTile, '        Math.max(rect.width, rect.height) * pixelScale,',
-    '        Math.min(expanded ? 1024 : 512, Math.max(rect.width, rect.height) * pixelScale),');
-replaceMobileAnchor(bravaisTile,
-    "        (art?.mode === 'mosaic' ? BRAVAIS_ALBUM_MOSAIC_PX : Math.max(rect.width, rect.height) * 2.75) * pixelScale,",
-    "        art?.mode === 'mosaic' ? BRAVAIS_ALBUM_MOSAIC_PX * pixelScale : Math.min(512, Math.max(rect.width, rect.height) * 2.75 * pixelScale),");
+fs.copyFileSync(path.join(REPO, 'overlay/iosLibraryMotion.css'), path.join(REF, 'src/iosLibraryMotion.css'));
+fs.copyFileSync(path.join(REPO, 'overlay/useIosBravaisArtwork.ts'), path.join(REF, 'src/library/suites/bravais/useIosBravaisArtwork.ts'));
 replaceMobileAnchor(bravaisStage, "import { resolveCurrentLayer, useBravaisStageStore } from './bravaisStageStore';",
     `import { resolveCurrentLayer, useBravaisStageStore } from './bravaisStageStore';
-import { isIosNativeRuntime, traceIosBravaisClick } from '../../../services/iosLocalMusic';
+import { isIosNativeRuntime, traceIosBravaisClick, traceIosLifecycle } from '../../../services/iosLocalMusic';
 import { collectionKey } from '../../core/collection/collectionIdentity';
 import { LOCAL_ALL_SONGS_ID } from '../../core/home/localHomeModel';`);
 replaceMobileAnchor(bravaisStage, 'const BravaisStage: React.FC<LibrarySuiteStageProps> = ({',
@@ -736,22 +745,6 @@ replaceMobileAnchor(bravaisList, '    const classes = [', "    const playOnTap =
 replaceMobileAnchor(bravaisList, '            onClick={() => actions.locate(item.key)}\n            onDoubleClick={() => actions.play(item.key)}',
     '            onClick={() => playOnTap ? actions.play(item.key) : actions.locate(item.key)}\n            onDoubleClick={playOnTap ? undefined : () => actions.play(item.key)}');
 const gridCollection = 'src/library/suites/grid/collection/GridView.tsx';
-// Match the canvas's Motion render pass. A second requestAnimationFrame leaves
-// the per-card falloff one frame behind the finger, including during inertia.
-replaceMobileAnchor(gridCollection, 'import { motion, useMotionValue, animate, AnimatePresence, useDragControls, useIsPresent }',
-    'import { frame, cancelFrame, motion, useMotionValue, animate, AnimatePresence, useDragControls, useIsPresent }');
-replaceMobileAnchor(gridCollection, `        let rafId: number | null = null;
-
-        const update = () => {
-            if (rafId !== null) return;
-            rafId = requestAnimationFrame(() => {
-                rafId = null;`, `        const paintCards = () => {`);
-replaceMobileAnchor(gridCollection, `                focusedIndexRef.current = closestIdx;
-            });
-        };`, `                focusedIndexRef.current = closestIdx;
-        };
-        const update = () => { frame.preRender(paintCards); };`);
-replaceMobileAnchor(gridCollection, 'if (rafId !== null) cancelAnimationFrame(rafId);', 'cancelFrame(paintCards);');
 
 // Only mount cards near the screen. The hex centre can drift half a column
 // and 2/3 of a row before rounding to the next cell. Reserve that drift plus
@@ -793,6 +786,7 @@ import { isIosNativeRuntime } from '../../../../services/iosLocalMusic';
 import { LOCAL_ALL_SONGS_ID } from '../../../core/home/localHomeModel';`);
 replaceMobileAnchor(gridCollection, '    const [showSidePanel, setShowSidePanel] = useState(false);',
     "    const [showSidePanel, setShowSidePanel] = useState(() => isIosNativeRuntime() && collection?.source === 'local' && collection.id === LOCAL_ALL_SONGS_ID);");
+patchLibraryMotion(replaceMobileAnchor);
 
 const ponderHost = 'src/components/ponder/PonderHost.tsx';
 replaceMobileAnchor(ponderHost, "import PagePonderTouchButton from './PagePonderTouchButton';",

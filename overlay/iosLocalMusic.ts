@@ -149,6 +149,9 @@ export function traceIosLifecycle(message: string): void {
 export function installIosLifecycleTrace(): void {
     if (!isIosNativeRuntime()) return;
     traceIosLifecycle('document:start');
+    window.addEventListener('folia-database-version-change', () => {
+        traceIosLifecycle('document:database-reload');
+    });
     window.addEventListener('error', event => {
         traceIosLifecycle(`document:error ${JSON.stringify(event.message)}`);
     });

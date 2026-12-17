@@ -1,0 +1,40 @@
+/* Keep the wall camera composited. Its individual tiles can share the
+   surface when idle. Avoid a full-screen noise blend over every frame. */
+html[data-folia-ios] .bravais-root::after {
+    content: none;
+}
+
+html[data-folia-ios] .bravais-tile-face.is-expanded {
+    --lattice-poster-elevation: 0 8px 24px var(--lattice-expanded-shadow);
+}
+
+@media (hover: none) {
+    html[data-folia-ios] .bravais-tile > .bravais-tile-face {
+        transition: none;
+    }
+
+    html[data-folia-ios] .bravais-tile:hover > .bravais-tile-face:not(.is-focused):not(.is-unavailable):not(.is-dimmed) {
+        transform: none;
+        filter: none;
+    }
+}
+
+/* The Grid frame already translates and scales the whole card. Its inner
+   faces only need 3D compositing during a flip. */
+html[data-folia-ios] [data-grid-canvas] .folia-grid-card-frame:not([data-ios-flip]) {
+    perspective: none !important;
+    backface-visibility: visible !important;
+}
+
+html[data-folia-ios] [data-grid-canvas] .folia-grid-card-frame:not([data-ios-flip]) > div {
+    transform-style: flat !important;
+}
+
+html[data-folia-ios] [data-grid-canvas] .folia-grid-card-frame:not([data-ios-flip]) > div > div {
+    backface-visibility: visible !important;
+}
+
+html[data-folia-ios] [data-grid-canvas] .theme-polaroid-card {
+    transition-property: border-color, background-color;
+    box-shadow: 0 3px 8px rgb(0 0 0 / 12%);
+}
