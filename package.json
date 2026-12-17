@@ -4,7 +4,7 @@
   "private": true,
   "license": "AGPL-3.0-only",
   "type": "module",
-  "description": "Folia-Aria：Folia 的 iOS/iPadOS Capacitor 容器：包内 Web 舞台 + 原生壳",
+  "description": "Folia-Major 的非官方 iOS / iPadOS 移植版，页面设计参考 Folia-Sonnet。支持本地曲库、全屏同步歌词、后台播放和锁屏控制。开发过程中广泛使用了 AI 编程工具 OpenAI Codex。",
   "scripts": {
     "web:build": "node scripts/build-web.mjs",
     "web:serve": "node scripts/serve-web.mjs",
