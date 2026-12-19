@@ -36,6 +36,49 @@ final class DirectoryScanTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), original)
     }
 
+    func testCachedCoverEvictionCorruptionAndInvalidation() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = FoliaThumbnailCache(root: root, budget: (png.count + 32) * 2)
+        let version = cache.generation
+        cache.store(png, digest: "a", size: 256, generation: version)
+        XCTAssertEqual(cache.read("a", size: 256)?.data, png)
+        XCTAssertNil(cache.read("a", size: 512))
+        let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first)
+        try Data(repeating: 0, count: png.count + 32).write(to: file)
+        XCTAssertNil(cache.read("a", size: 256))
+        cache.store(png, digest: "a", size: 256, generation: version)
+        cache.store(png, digest: "b", size: 512, generation: version)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: file.path)
+        cache.store(png, digest: "c", size: 1024, generation: version)
+        XCTAssertNil(cache.read("a", size: 256))
+        cache.invalidate("c")
+        cache.store(png, digest: "c", size: 1024, generation: version)
+        XCTAssertNil(cache.read("c", size: 1024))
+        let beforeClear = cache.generation
+        cache.invalidate()
+        cache.store(png, digest: "b", size: 512, generation: beforeClear)
+        XCTAssertNil(cache.read("b", size: 512))
+        cache.store(png, digest: "b", size: 512, generation: cache.generation)
+        XCTAssertEqual(cache.read("b", size: 512)?.mime, "image/png")
+    }
+
+    func testSharedCoverReadCancellationAndLateCompletion() throws {
+        let jobs = FoliaCoverRequests<Int>()
+        let first = try XCTUnwrap(jobs.join("a", 1))
+        XCTAssertNil(jobs.join("a", 2))
+        jobs.cancel("a", 1)
+        XCTAssertFalse(first.isCancelled)
+        XCTAssertEqual(jobs.finish("a", first), [2])
+        XCTAssertTrue(jobs.finish("a", first).isEmpty)
+        let cancelled = try XCTUnwrap(jobs.join("a", 3))
+        jobs.cancel("a", 3)
+        XCTAssertTrue(cancelled.isCancelled)
+        let retry = try XCTUnwrap(jobs.join("a", 4))
+        XCTAssertTrue(jobs.finish("a", cancelled).isEmpty)
+        XCTAssertEqual(jobs.finish("a", retry), [4])
+    }
+
     private let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8gIAAMEAQL+h/0iAAAAAElFTkSuQmCC")!
 
     private func flacPicture(_ image: Data, type: Int = 3, description: String = "",

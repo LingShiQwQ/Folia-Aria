@@ -35,14 +35,32 @@ public class FoliaBridgeViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(FoliaLocalPlugin())
         bridge?.registerPluginInstance(FoliaAudioPlugin())
         if let webView, let delegate = webView.navigationDelegate {
+            // Capacitor replaces the configuration's userContentController
+            // before this hook. Use the installed controller, before first load.
+            let launch = "window.foliaHost = '\(UUID().uuidString)'"
+            webView.configuration.userContentController.addUserScript(
+                WKUserScript(source: launch, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+            )
             let trace = FoliaNavigationTrace(forwardingTo: delegate)
             navigationTrace = trace
             webView.navigationDelegate = trace
+            for event in [ProcessInfo.thermalStateDidChangeNotification, UIApplication.didBecomeActiveNotification] {
+                NotificationCenter.default.addObserver(self, selector: #selector(syncThermalState),
+                                                       name: event, object: nil)
+            }
+            syncThermalState()
+        }
+    }
+
+    @objc private func syncThermalState() {
+        DispatchQueue.main.async { [weak self] in
+            if let webView = self?.webView { FoliaNavigationTrace.publishThermalState(webView) }
         }
     }
 
     override open func didReceiveMemoryWarning() {
         super.didReceiveMemoryWarning()
+        webView?.evaluateJavaScript("window.dispatchEvent(new Event('folia:memory'))", completionHandler: nil)
         NSLog("[folia-lifecycle] memory:warning pid=%d", ProcessInfo.processInfo.processIdentifier)
     }
 }
@@ -82,7 +100,8 @@ private final class FoliaCoverSchemeHandler: NSObject, WKURLSchemeHandler {
         queue.qualityOfService = .userInitiated
         return queue
     }()
-    private var active: [ObjectIdentifier: (operation: BlockOperation, task: WKURLSchemeTask)] = [:]
+    private let requests = FoliaCoverRequests<ObjectIdentifier>()
+    private var active: [ObjectIdentifier: (group: String, task: WKURLSchemeTask)] = [:]
 
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
         guard let url = task.request.url, url.host == "asset",
@@ -94,28 +113,49 @@ private final class FoliaCoverSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
         let key = ObjectIdentifier(task)
-        let operation = BlockOperation()
-        active[key] = (operation, task)
+        let size = FoliaCoverThumbnail.size(for: url)
+        let group = "\(digest):\(size ?? 0)"
+        active[key] = (group, task)
+        guard let operation = requests.join(group, key) else { return }
+        let queued = ProcessInfo.processInfo.systemUptime
         operation.addExecutionBlock { [weak self, weak operation] in
             guard let operation, !operation.isCancelled else { return }
+            let start = ProcessInfo.processInfo.systemUptime
+            var hit = false
             let result = autoreleasepool {
-                Result { try Self.readCover(digest, url: url) }
+                Result { try Self.readCover(digest, size: size, hit: &hit) }
             }
             guard !operation.isCancelled else { return }
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            let bytes = (try? result.get().data.count) ?? 0
+            NSLog("[folia-cover] size=%ld wait=%.1fms read=%.1fms hit=%d bytes=%ld",
+                  size ?? 0, (start - queued) * 1000, elapsed * 1000, hit ? 1 : 0, bytes)
             DispatchQueue.main.async { [weak self] in
-                guard let self, let entry = self.active[key], entry.operation === operation else { return }
-                self.active[key] = nil
-                self.respond(to: entry.task, url: url, result: result)
+                guard let self else { return }
+                for id in self.requests.finish(group, operation) {
+                    guard let entry = self.active[id], entry.group == group,
+                          let target = entry.task.request.url else { continue }
+                    self.respond(to: entry.task, url: target, result: result)
+                    self.active[id] = nil
+                }
             }
         }
         reads.addOperation(operation)
     }
 
-    private nonisolated static func readCover(_ digest: String, url: URL) throws -> (data: Data, mime: String) {
+    private nonisolated static func readCover(_ digest: String, size: Int?, hit: inout Bool) throws -> (data: Data, mime: String) {
+        let cache = FoliaThumbnailCache.shared
+        let generation = cache.generation
         guard let asset = try FoliaCoverStore.asset(digest) else { throw URLError(.fileDoesNotExist) }
-        if let size = FoliaCoverThumbnail.size(for: url),
-           let thumbnail = try FoliaCoverThumbnail.render(asset.url, maxPixel: size) {
-            return thumbnail
+        if let size {
+            if let cached = cache.read(digest, size: size) {
+                hit = true
+                return cached
+            }
+            if let thumbnail = try FoliaCoverThumbnail.render(asset.url, maxPixel: size) {
+                cache.store(thumbnail.data, digest: digest, size: size, generation: generation)
+                return thumbnail
+            }
         }
         return (try Data(contentsOf: asset.url, options: .mappedIfSafe), asset.mime)
     }
@@ -131,15 +171,19 @@ private final class FoliaCoverSchemeHandler: NSObject, WKURLSchemeHandler {
             ])
             guard let response else { throw URLError(.badServerResponse) }
             task.didReceive(response)
+            guard active[ObjectIdentifier(task)] != nil else { return }
             if task.request.httpMethod == "GET" { task.didReceive(data) }
-            task.didFinish()
+            if active[ObjectIdentifier(task)] != nil { task.didFinish() }
         } catch {
             task.didFailWithError(error)
         }
     }
 
     func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
-        active.removeValue(forKey: ObjectIdentifier(task))?.operation.cancel()
+        let key = ObjectIdentifier(task)
+        guard let entry = active.removeValue(forKey: key) else { return }
+        requests.cancel(entry.group, key)
+        NSLog("[folia-cover] cancelled")
     }
 }
 
@@ -164,9 +208,17 @@ private final class FoliaNavigationTrace: NSObject, WKNavigationDelegate {
         original.webView?(webView, didStartProvisionalNavigation: navigation)
     }
 
+    @MainActor static func publishThermalState(_ webView: WKWebView) {
+        let level = ProcessInfo.processInfo.thermalState.rawValue
+        NSLog("[folia-lifecycle] thermal:state level=%ld pid=%d", level, ProcessInfo.processInfo.processIdentifier)
+        webView.evaluateJavaScript("window.foliaThermalLevel=\(level);window.dispatchEvent(new CustomEvent('folia:thermal',{detail:window.foliaThermalLevel}))",
+                                   completionHandler: nil)
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         NSLog("[folia-lifecycle] web:load-finish pid=%d", ProcessInfo.processInfo.processIdentifier)
         original.webView?(webView, didFinish: navigation)
+        Self.publishThermalState(webView)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

@@ -167,6 +167,7 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
                 let action = call.getString("action")
                 if action == "clear" {
                     try FoliaCoverStore.removeIfPresent(FoliaCoverStore.directory())
+                    FoliaThumbnailCache.shared.invalidate()
                     call.resolve()
                     return
                 }
@@ -185,6 +186,7 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
                     if let asset = try FoliaCoverStore.asset(digest) {
                         try FoliaCoverStore.removeIfPresent(asset.url)
                     }
+                    FoliaThumbnailCache.shared.invalidate(digest)
                     call.resolve()
                 default:
                     call.reject("未知封面操作")

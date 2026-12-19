@@ -72,7 +72,7 @@ final class FoliaNativePlayback {
     }
 
     private var handoff: (trackId: String, queueItemId: String, sequence: Int)?
-    private var queueItemId: String?
+    private(set) var queueItemId: String?
     private var queue: [String: QueueItem] = [:]
     private var firstItemByTrack: [String: String] = [:]
     private var repeatOne = false

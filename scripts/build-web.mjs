@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { patchNativeAudio } from './patch-native-audio.mjs';
 import { patchOnlineMatch } from './patch-online-match.mjs';
+import { patchWallRecovery } from './patch-wall-recovery.mjs';
 import { patchLibraryMotion } from './patch-library-motion.mjs';
 import { installBuiltins } from './ios-folium.mjs';
 import { webDigest } from './sign-web.mjs';
@@ -746,25 +747,22 @@ replaceMobileAnchor(bravaisList, '            onClick={() => actions.locate(item
     '            onClick={() => playOnTap ? actions.play(item.key) : actions.locate(item.key)}\n            onDoubleClick={playOnTap ? undefined : () => actions.play(item.key)}');
 const gridCollection = 'src/library/suites/grid/collection/GridView.tsx';
 
-// Only mount cards near the screen. The hex centre can drift half a column
-// and 2/3 of a row before rounding to the next cell. Reserve that drift plus
-// the usual visibility buffer, even for square cards and in landscape.
-const hexViewport = 'src/library/suites/grid/shared/useFoliaHexViewport.ts';
-replaceMobileAnchor(hexViewport, '    coords?: HexGridCoord[];', `    coords?: HexGridCoord[];
-    cardWindow?: { viewportWidth: number; viewportHeight: number; cardWidth: number; cardHeight: number; visibilityBuffer: number };`);
-replaceMobileAnchor(hexViewport, '    coords: customCoords,', '    coords: customCoords,\n    cardWindow,');
-replaceMobileAnchor(hexViewport, '        const nextIndexes = resolveVisibleHexIndexes(', '        const nearby = resolveVisibleHexIndexes(');
-replaceMobileAnchor(hexViewport, '        const fallbackIndex = fallbackIndexRef?.current ?? 0;', `        const cx = (centerCube.x + centerCube.z / 2) * spacingX;
-        const cy = centerCube.z * spacingY;
-        const nextIndexes = cardWindow ? nearby.filter(index => {
-            const coord = coords[index];
-            return Math.abs(coord.baseX - cx) <= (cardWindow.viewportWidth + cardWindow.cardWidth + spacingX) / 2 + cardWindow.visibilityBuffer
-                && Math.abs(coord.baseY - cy) <= (cardWindow.viewportHeight + cardWindow.cardHeight) / 2 + spacingY * 2 / 3 + cardWindow.visibilityBuffer;
-        }) : nearby;
-
-        const fallbackIndex = fallbackIndexRef?.current ?? 0;`);
-replaceMobileAnchor(hexViewport, '}, [coordByKey, coords, fallbackIndexRef,', '}, [cardWindow, coordByKey, coords, fallbackIndexRef,');
-replaceMobileAnchor(gridCollection, '        fallbackIndexRef: focusedIndexRef,', '        fallbackIndexRef: focusedIndexRef,\n        cardWindow: cardFrameOptions,');
+// Replace a bounded block when the injected hook owns the whole lifecycle.
+function replaceBlock(file, start, end, replacement) {
+    const source = fs.readFileSync(path.join(REF, file), 'utf8').replace(/\r\n/g, '\n');
+    const from = source.indexOf(start);
+    const to = source.indexOf(end, from + start.length);
+    if (from < 0 || to < 0 || source.lastIndexOf(start) !== from) throw new Error(`补丁范围有误: ${file}: ${start}`);
+    const before = source.slice(from, to + end.length);
+    if (source.indexOf(before) !== source.lastIndexOf(before)) throw new Error(`重复范围: ${file}`);
+    fs.writeFileSync(path.join(REF, file), source.slice(0, from) + replacement + source.slice(to));
+}
+function installOverlay(name, directory) {
+    fs.copyFileSync(path.join(REPO, 'overlay', name), path.join(REF, 'src', directory, name));
+}
+for (const name of ['iosWallRecovery.ts', 'iosRestoreCollection.ts', 'iosArtworkQueue.ts', 'iosWallPower.ts', 'useIosWallArtwork.ts']) installOverlay(name, 'services');
+installOverlay('iosGridWindow.ts', 'library/suites/grid/shared');
+for (const name of ['IosGridFace.tsx', 'useIosGridMotion.ts']) installOverlay(name, 'library/suites/grid/collection');
 
 // Virtualization isn't deletion. Don't retain a departing ring for a 360ms
 // exit flip or animate newly scrolled cards. Explicit removal still flips.
@@ -774,8 +772,7 @@ replaceMobileAnchor(gridCollection, `                        <AnimatePresence in
 replaceMobileAnchor(gridCollection, '            const animateEntrance = shouldAnimateItemEntrance(String(item.id));',
     `            const animateEntrance = shouldAnimateItemEntrance(String(item.id))
                 && !isDraggingRef.current && !dragX.isAnimating() && !dragY.isAnimating();`);
-replaceMobileAnchor(gridCollection, "                            willChange: 'transform, opacity',",
-    "                            willChange: isRemovingTrack || animateEntrance ? 'transform, opacity' : undefined,");
+
 replaceMobileAnchor(gridCollection, '                        <div\n                            aria-hidden="true"\n                            className="absolute inset-0 rounded-xl border shadow-lg theme-polaroid-card flex items-center justify-center"',
     '                        {isRemovingTrack && <div\n                            aria-hidden="true"\n                            className="absolute inset-0 rounded-xl border shadow-lg theme-polaroid-card flex items-center justify-center"');
 replaceMobileAnchor(gridCollection, '                        </div>\n                    </motion.div>\n                </div>\n            );\n        });',
@@ -786,7 +783,8 @@ import { isIosNativeRuntime } from '../../../../services/iosLocalMusic';
 import { LOCAL_ALL_SONGS_ID } from '../../../core/home/localHomeModel';`);
 replaceMobileAnchor(gridCollection, '    const [showSidePanel, setShowSidePanel] = useState(false);',
     "    const [showSidePanel, setShowSidePanel] = useState(() => isIosNativeRuntime() && collection?.source === 'local' && collection.id === LOCAL_ALL_SONGS_ID);");
-patchLibraryMotion(replaceMobileAnchor);
+patchLibraryMotion(replaceMobileAnchor, replaceBlock);
+patchWallRecovery(replaceMobileAnchor);
 
 const ponderHost = 'src/components/ponder/PonderHost.tsx';
 replaceMobileAnchor(ponderHost, "import PagePonderTouchButton from './PagePonderTouchButton';",

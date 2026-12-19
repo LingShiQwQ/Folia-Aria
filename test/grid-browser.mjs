@@ -7,6 +7,13 @@ const base = 'http://127.0.0.1:5187/';
 try {
     await checkCollection('grid');
     await checkCollection('bravais');
+    await checkCollection('lattice');
+    await checkCollection('restore');
+    await checkCollection('grid-keys');
+    await checkCollection('hot');
+    await checkCollection('reject');
+    await checkCollection('timeout');
+    await checkCollection('retry');
 } finally {
     await browser.close();
 }
@@ -20,7 +27,14 @@ async function checkCollection(suite) {
     page.on('pageerror', error => errors.push(error.message));
     await page.route('**/*', route => route.request().url().startsWith(base) ? route.continue() : route.abort());
     await page.addInitScript(suite => {
-        localStorage.setItem('library_suite', suite);
+        localStorage.setItem('library_suite', suite.startsWith('grid') ? 'grid' : 'bravais');
+        localStorage.setItem('playback_entry_view', 'lattice');
+        window.details = [];
+        if (['restore', 'reject', 'timeout', 'retry'].includes(suite)) window.foliaHost = 'same-app';
+        if (suite === 'hot') {
+            window.foliaThermalLevel = 2;
+            window.dispatchEvent(new CustomEvent('folia:thermal', { detail: window.foliaThermalLevel }));
+        }
         localStorage.setItem('library_suite_prompt_seen', 'true');
         localStorage.setItem('folia_last_seen_guide_version', '0.8.2');
         localStorage.setItem('folia_last_seen_ponder_onboarding_version', '0.8.2');
@@ -46,12 +60,51 @@ async function checkCollection(suite) {
         // Let the expanded card complete its async upgrade without a WKURLSchemeHandler.
         const decode = HTMLImageElement.prototype.decode;
         HTMLImageElement.prototype.decode = function () {
+            if (this.src.startsWith('folia-cover:') && this.src.includes('size=1024')) window.details.push(this.src);
             return this.src.startsWith('folia-cover:') ? Promise.resolve() : decode.call(this);
         };
         // Distinct local assets exercise thumbnail selection and prefetch.
         // The native scheme itself is unavailable in desktop Chromium.
         const pixel = atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8gIAAMEAQL+h/0iAAAAAElFTkSuQmCC');
-        window.Capacitor = { getPlatform: () => 'ios', Plugins: { FoliaLocal: {
+        let audio = JSON.parse(sessionStorage.getItem('mockAudio') || '{"state":"idle","generation":0,"sequence":0}');
+        window.commands = [];
+        window.lateSnapshots = [];
+        window.failedReads = 0;
+        const FoliaAudio = {
+            async start() { return {}; },
+            async status() { return {}; },
+            async update() {},
+            async trace() {},
+            async addListener(name, callback) {
+                if (name === 'folia-audio-snapshot') window.nativeSnapshot = callback;
+                return { remove() {} };
+            },
+            async getSnapshot() {
+                const snapshot = { ...audio, sequence: ++audio.sequence };
+                const fault = sessionStorage.snapshotFault;
+                if (fault === 'timeout') {
+                    return new Promise(resolve => window.lateSnapshots.push(() => resolve(snapshot)));
+                }
+                // Both the initial visibility sync and session restore query the bridge.
+                if (fault === 'reject' || (fault === 'retry' && window.failedReads < 2)) {
+                    window.failedReads++;
+                    throw new Error('injected snapshot failure');
+                }
+                return snapshot;
+            },
+            async setVolume() {},
+            async setQueue() {},
+            async loadTrack(row) {
+                window.commands.push(row);
+                if (row.adoptGeneration === undefined) {
+                    audio = { ...row, state: 'playing', wantsPlayback: true, rate: 1, duration: 30,
+                        generation: audio.generation + 1, sequence: ++audio.sequence };
+                    sessionStorage.setItem('mockAudio', JSON.stringify(audio));
+                }
+                return { ...audio, sequence: ++audio.sequence };
+            },
+        };
+        window.Capacitor = { getPlatform: () => 'ios', Plugins: { FoliaAudio, FoliaLocal: {
             trace: async () => {},
             readTags: async ({ ref }) => ({
                 coverStatus: 'present', coverMime: 'image/png', coverBase64: btoa(pixel + ref),
@@ -64,7 +117,7 @@ async function checkCollection(suite) {
     }, suite);
     await page.goto(base);
 
-    const grid = suite === 'grid';
+    const grid = suite.startsWith('grid');
     if (grid) {
         await page.getByRole('button', { name: '导入文件夹' }).first().click();
     } else {
@@ -74,12 +127,80 @@ async function checkCollection(suite) {
     }
     const panel = grid ? page.getByTestId('side-panel-list') : page.locator('[data-bravais-list]');
     await panel.waitFor();
-    await page.keyboard.press('Escape');
-    await panel.waitFor({ state: 'detached' });
-    if (grid) await checkGridPan(page);
-    else await checkBravaisExpansion(page);
+    if (suite === 'restore') {
+        const list = panel.locator('.custom-scrollbar');
+        await list.evaluate(node => { node.scrollTop = 2772; });
+        await page.waitForFunction(() => JSON.parse(localStorage.getItem('folia.ios.visit.v1'))?.scroll === 2772);
+        await page.reload();
+        await panel.waitFor();
+        await page.waitForFunction(() => document.querySelector('[data-bravais-list] .custom-scrollbar')?.scrollTop === 2772);
+        console.log('Bravais list returned to row offset 2772 after reload');
+        await checkRepeatReload(page, false);
+    } else if (['lattice', 'reject', 'timeout', 'retry'].includes(suite)) {
+        await panel.getByText('Grid 000', { exact: true }).first().tap();
+        await page.waitForFunction(() => window.commands.length);
+        await page.locator('[data-ponder="player-bar"]:visible').first().dispatchEvent('click');
+        if (suite === 'lattice') await checkLattice(page);
+        else await checkSnapshotFailure(page, suite);
+    } else {
+        await page.keyboard.press('Escape');
+        await panel.waitFor({ state: 'detached' });
+        if (suite === 'grid-keys') {
+            await page.locator('[data-grid-canvas] .folia-grid-card-frame').first().waitFor({ state: 'attached' });
+            await page.waitForTimeout(1300);
+            await page.keyboard.press('ArrowDown');
+            await page.waitForTimeout(300);
+            await page.keyboard.press('Enter');
+            await page.waitForFunction(() => window.commands.length);
+            assert.equal(await page.evaluate(() => window.commands[0].title), 'Grid 004');
+            console.log('Enter selected Grid 004 while the arrow-key animation was running');
+        } else if (grid) await checkGridPan(page);
+        else await checkBravaisExpansion(page, suite === 'hot');
+    }
     assert.deepEqual(errors, []);
     await page.close();
+}
+
+async function checkRepeatReload(page, hasQueue) {
+    for (let reload = 2; reload <= 3; reload++) {
+        await page.reload();
+        await page.waitForFunction(() => location.hash === '#player');
+        if (hasQueue) await page.locator('[data-ios-queue-row]').first().waitFor();
+        else await page.getByText('播放列表为空', { exact: true }).waitFor();
+        await page.waitForTimeout(500);
+        assert.equal(await page.locator('.lattice-poster, .bravais-tile, [data-testid="player-visual-surface"] canvas').count(), 0);
+    }
+    console.log(`Repeat reloads kept both walls unmounted (queue populated: ${hasQueue})`);
+}
+
+async function checkSnapshotFailure(page, fault) {
+    await page.locator('.lattice-poster.is-expanded').first().waitFor();
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('folia.ios.visit.v1'))?.view === 'lattice');
+    await page.evaluate(value => { sessionStorage.snapshotFault = value; }, fault);
+    await page.reload();
+    if (fault === 'retry') {
+        await page.locator('.lattice-poster.is-expanded').first().waitFor();
+        assert.equal(await page.evaluate(() => window.failedReads), 2);
+        assert.deepEqual(await page.evaluate(() => window.commands.map(row => row.adoptGeneration)), [1]);
+    } else {
+        await page.waitForFunction(() => location.hash === '#player', null, { timeout: 4500 });
+        if (fault === 'timeout') {
+            assert.ok(await page.evaluate(() => window.lateSnapshots.length >= 2));
+            await page.evaluate(() => {
+                const next = { ...JSON.parse(sessionStorage.mockAudio), title: 'Grid 001',
+                    trackId: 'song-1', ref: 'shared/test/Grid 001.wav', generation: 2, sequence: 100 };
+                sessionStorage.mockAudio = JSON.stringify(next);
+                window.nativeSnapshot(next);
+                window.lateSnapshots.forEach(resolve => resolve());
+            });
+        } else {
+            assert.ok(await page.evaluate(() => window.failedReads >= 2));
+        }
+        await page.waitForTimeout(400);
+        assert.deepEqual(await page.evaluate(() => window.commands), []);
+    }
+    assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.mockAudio).generation), fault === 'timeout' ? 2 : 1);
+    console.log(`Native playback generation survived snapshot ${fault}`);
 }
 
 async function checkGridPan(page) {
@@ -87,6 +208,12 @@ async function checkGridPan(page) {
     await canvas.locator('.folia-grid-card-frame').first().waitFor({ state: 'attached' });
     await page.waitForFunction(() => document.querySelector('[data-grid-canvas] img[src^="folia-cover:"]'));
     await page.waitForFunction(() => !document.querySelector('[data-testid="player-visual-surface"] canvas'));
+    await page.waitForTimeout(1100);
+    assert.equal(await canvas.locator('[data-ios-flip]').count(), 0);
+    assert.deepEqual(await canvas.locator('.folia-grid-card-frame').first().evaluate(frame => [
+        getComputedStyle(frame).perspective, getComputedStyle(frame.firstElementChild).willChange,
+        getComputedStyle(frame.firstElementChild).transformStyle,
+    ]), ['none', 'auto', 'flat']);
     await canvas.evaluate(el => {
         window.gridPeak = el.childElementCount;
         new MutationObserver(() => {
@@ -107,13 +234,21 @@ async function checkGridPan(page) {
     assert.ok(await canvas.evaluate(el => new DOMMatrix(getComputedStyle(el).transform).m42 < -500));
     assert.ok(await canvas.locator('.folia-grid-card-frame:visible').count() > 0);
     assert.deepEqual(await page.evaluate(() => window.coverFetches), []);
+    await page.waitForFunction(() => JSON.parse(sessionStorage.getItem('folia.ios.visit.v1'))?.grid?.dragY < -500);
+    await page.reload();
+    await canvas.waitFor();
+    await page.waitForFunction(() => {
+        const node = document.querySelector('[data-grid-canvas]');
+        return node && new DOMMatrix(getComputedStyle(node).transform).m42 < -350;
+    });
+    assert.equal(await page.getByTestId('side-panel-list').count(), 0);
     await page.evaluate(() => history.back());
     await canvas.waitFor({ state: 'detached' });
     await page.locator('[data-testid="player-visual-surface"] canvas').first().waitFor({ state: 'attached' });
     console.log(`Three grid swipes with 240 tracks peaked at ${peak} mounted cards`);
 }
 
-async function checkBravaisExpansion(page) {
+async function checkBravaisExpansion(page, hot) {
     const origin = await page.evaluate(() => performance.timeOrigin);
     await page.waitForFunction(() => !document.querySelector('[data-bravais-settling]')
         && document.querySelector('.bravais-tile-face[style*="folia-cover:"]'));
@@ -133,12 +268,58 @@ async function checkBravaisExpansion(page) {
     await page.touchscreen.tap(point.x, point.y);
     await page.locator('[data-bravais-expanded] [data-bravais-action="play"]').waitFor();
     await page.waitForFunction(() => !document.querySelector('[data-bravais-reflowing]'));
+    if (hot) {
+        await page.waitForTimeout(650);
+        assert.deepEqual(await page.evaluate(() => window.details), []);
+        assert.equal(await page.locator('[data-bravais-expanded]').count(), 1);
+        console.log('Early thermal state suppressed detail decodes on expansion');
+        return;
+    }
     await page.locator('[data-bravais-expanded] .bravais-tile-face[style*="size=1024"]').waitFor();
     assert.equal(await page.evaluate(() => performance.timeOrigin), origin);
     const resizes = await page.evaluate(() => window.tileResizes);
     assert.ok(resizes > 0 && resizes <= 2, `expanded card laid out ${resizes} times`);
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('folia:thermal', { detail: 2 })));
+    await page.waitForFunction(() => !document.querySelector('.bravais-tile-face[style*="size=1024"]'));
+    assert.equal(await page.locator('[data-bravais-expanded]').count(), 1);
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => !document.querySelector('[data-bravais-expanded], [data-bravais-reflowing]'));
     assert.equal(await page.locator('.bravais-tile-face[style*="size=1024"]').count(), 0);
     console.log(`Bravais expansion completed with ${resizes} size notifications`);
+}
+
+async function checkLattice(page) {
+    const expanded = page.locator('.lattice-poster.is-expanded[style*="size=1024"]');
+    await expanded.waitFor();
+    assert.equal(await page.locator('.lattice-poster:not(.is-expanded)[style*="size=1024"]').count(), 0);
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', {
+        type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }],
+    });
+    await page.evaluate(() => { window.details = []; });
+    for (let i = 0; i < 5; i++) {
+        const x = 48 + 80 * i;
+        await touch('touchStart', x, 750);
+        await page.waitForTimeout(35);
+        for (let j = 1; j <= 9; j++) {
+            await touch('touchMove', x, 750 - 37 * j);
+            await page.waitForTimeout(17);
+        }
+        await touch('touchEnd', x, 0);
+        await page.waitForTimeout(400);
+    }
+    await page.waitForTimeout(750);
+    assert.deepEqual(await page.evaluate(() => window.details), []);
+    assert.equal(await expanded.count(), 0);
+    const before = await page.evaluate(() => JSON.parse(sessionStorage.getItem('folia.ios.visit.v1')));
+    assert.equal(before.view, 'lattice');
+    assert.ok(before.camera);
+    await page.reload();
+    await page.locator('.lattice-poster[data-instance-id]').first().waitFor();
+    await page.waitForTimeout(1200);
+    const after = await page.evaluate(() => JSON.parse(sessionStorage.getItem('folia.ios.visit.v1')));
+    assert.ok(Math.abs(before.camera.y - after.camera.y) < 2);
+    assert.deepEqual(await page.evaluate(() => window.commands.map(row => row.adoptGeneration)), [1]);
+    await checkRepeatReload(page, true);
+    console.log('Lattice swipes issued no detail decodes. Reload restored the camera and adopted playback. Repeat reload opened the queue.');
 }

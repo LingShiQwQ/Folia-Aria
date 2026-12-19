@@ -1,16 +1,32 @@
 // The iOS app renders the same collection in two different suites. Keep
 // their patches local to these surfaces, away from the player and queue.
-export function patchLibraryMotion(replace) {
+export function patchLibraryMotion(replace, block) {
     const bravais = 'src/library/suites/bravais/';
     const tile = bravais + 'BravaisTile.tsx';
     const driver = bravais + 'useBravaisReflowDriver.ts';
     const grid = 'src/library/suites/grid/collection/GridView.tsx';
     const host = 'src/library/app/GridViewOverlayHost.tsx';
 
+    const lattice = 'src/components/app/lattice/';
+    const poster = lattice + 'LatticePoster.tsx';
+    const wall = lattice + 'PosterWall.tsx';
+    replace(wall, "import { EXPANSION_SPAN } from '../../wall/blockTemplates';", '// Artwork uses the original slot.');
+    block(wall, '// Longest edge a card can reach', '// Where the wall', '');
+    replace(wall, 'expandedSize={EXPANDED_SIZE}', 'slotEdge={Math.max(instance.width, instance.height)}');
+    replace(poster, "import { prewarmWallPosterArtwork, useWallPosterArtwork } from '../../wall/useWallPosterArtwork';",
+        "import { useIosWallArtwork } from '../../../services/useIosWallArtwork';");
+    block(poster, '    /** World-space edge of the gear', '    /** Seconds this poster', '    slotEdge: number;\n');
+    replace(poster, '    expandedSize,', '    slotEdge,');
+    block(poster, '    // The artwork only has to cover', '    // Hover and press', `    const coverUrl = useIosWallArtwork(tile.coverUrl, slotEdge * pixelScale,
+        expanded && expansionSettled, chrome.articleRef);
+`);
+    block(poster, '    // Deliberately not on hover:', '    // Frozen at mount:', '');
+    replace(poster, 'warmLyrics(); warmExpandedArtwork(); chrome.', 'warmLyrics(); /* no speculative decode */ chrome.');
+
     // Both halves of the wall already have a camera transform. Reuse its
     // raster scale instead of forcing a separate 3D layer for every tile.
-    replace(tile, "import { useWallPosterArtwork }",
-        "import { useIosBravaisArtwork } from './useIosBravaisArtwork';\nimport { useWallPosterArtwork }");
+    replace(tile, "import { useWallPosterArtwork } from '../../../components/wall/useWallPosterArtwork';",
+        "import { useIosBravaisArtwork } from './useIosBravaisArtwork';\nimport { useIosWallArtwork } from '../../../services/useIosWallArtwork';");
     replace(tile, '    pixelScale: number;', '    pixelScale: number;\n    slotPixels: number;');
     replace(tile, '    pixelScale,', '    pixelScale,\n    slotPixels,');
     replace(bravais + 'BravaisWall.tsx', 'pixelScale={pixelScale}',
@@ -19,10 +35,14 @@ export function patchLibraryMotion(replace) {
         face.seeThrough ? undefined : display?.coverUrl,
         Math.max(rect.width, rect.height) * pixelScale,
     );`, `    const coverUrl = useIosBravaisArtwork(
-        face.seeThrough ? undefined : display?.coverUrl, slotPixels, expanded,
+        face.seeThrough ? undefined : display?.coverUrl, slotPixels, expanded, faceRef,
     );`);
-    replace(tile, '        (art?.mode === \'mosaic\' ? BRAVAIS_ALBUM_MOSAIC_PX : Math.max(rect.width, rect.height) * 2.75) * pixelScale,',
-        "        art?.mode === 'mosaic' ? BRAVAIS_ALBUM_MOSAIC_PX * pixelScale : Math.min(512, slotPixels * 2.75),");
+    block(tile, "import { getSizedCoverUrl } from '../../../utils/coverUrl';", '\n', '');
+    block(tile, '    // 拼贴整块只有一张图', '    const artPlacement =', `    const mosaic = art?.mode === 'mosaic';
+    const artUrl = useIosWallArtwork(art?.url, mosaic ? BRAVAIS_ALBUM_COVER_PX : Math.min(512, slotPixels * 2.75),
+        mosaic && BRAVAIS_ALBUM_MOSAIC_PX * pixelScale > 512, faceRef);
+    const artImage = \`url("\${artUrl}")\`;
+`);
     replace(tile, 'transform: `translate3d(${rect.x}px, ${rect.y}px, 0)`,',
         'transform: `translate(${rect.x}px, ${rect.y}px)`,\n        transformOrigin: \'0 0\',');
 
@@ -79,46 +99,146 @@ import { useLibraryPlayerOcclusionReporter } from './useLibraryPlayerOcclusionRe
     replace(grid, 'useLocalCoverPreloader(gridItems.length, getItemCoverUrl, renderedIndexes);',
         'useLocalCoverPreloader(gridItems.length, getItemCoverUrl, renderedIndexes, !isIosNativeRuntime());');
 
-    replace(grid, 'className="absolute select-none pointer-events-auto folia-grid-card-frame"',
-        'data-ios-flip={isRemovingTrack || animateEntrance || isMorphFlyIn || undefined}\n                    className="absolute select-none pointer-events-auto folia-grid-card-frame"');
+    const shared = 'src/library/suites/grid/shared/';
+    const viewport = shared + 'useFoliaHexViewport.ts';
+    replace(viewport, 'import { startTransition, useCallback, useEffect,',
+        "import { gridWindow } from './iosGridWindow';\nimport { startTransition, useCallback, useLayoutEffect,");
+    replace(viewport, '    coords?: HexGridCoord[];', `    coords?: HexGridCoord[];
+    cardWindow?: Parameters<typeof gridWindow>[3];
+    items?: readonly unknown[];`);
+    replace(viewport, '    coords: customCoords,', '    coords: customCoords, cardWindow, items,');
+    block(viewport, '    useEffect(() => {', '        const fallbackIndex = fallbackIndexRef', `    const requested = useRef<number[]>([]);
+    const anchor = useRef<ReturnType<typeof gridWindow>>(null);
+    useLayoutEffect(() => {
+        renderedIndexesRef.current = renderedIndexes;
+    }, [renderedIndexes]);
+
+    const updateRenderedIndexesForViewport = useCallback((dx: number, dy: number, force = false) => {
+        if (!coords.length) {
+            anchor.current = null;
+            lastVisibleCoordsRef.current = null;
+            if (requested.current.length) setRenderedIndexes(requested.current = []);
+            return;
+        }
+        const reset = force || coords !== lastVisibleCoordsRef.current;
+        const window = cardWindow ? gridWindow(reset ? null : anchor.current, -dx, -dy, cardWindow, spacingX, spacingY) : null;
+        if (cardWindow && !window) return;
+        anchor.current = window;
+        const x = window?.x ?? -dx;
+        const y = window?.y ?? -dy;
+        const centerCube = pixelToCubeCenter(x, y, spacingX, spacingY);
+        const centerKey = toCubeKey(centerCube);
+        if (!window && !reset && centerKey === lastVisibleCenterKeyRef.current) return;
+        lastVisibleCoordsRef.current = coords;
+        const nearby = resolveVisibleHexIndexes(centerCube, window?.ring ?? renderRing, coordByKey,
+            coords, x, y, window?.radius ?? renderRadius);
+        const nextIndexes = window ? nearby.filter(index =>
+            Math.abs(coords[index].baseX - x) <= window.width &&
+            Math.abs(coords[index].baseY - y) <= window.height) : nearby;
+`);
+    replace(viewport, 'areIndexListsEqual(renderedIndexesRef.current,', 'areIndexListsEqual(requested.current,');
+    replace(viewport, '        renderedIndexesRef.current = nextIndexes;', '        requested.current = nextIndexes;');
+    replace(viewport, '}, [coordByKey, coords, fallbackIndexRef,', '}, [items, cardWindow, coordByKey, coords, fallbackIndexRef,');
+    // Keep the original synchronous ref contract on the other hex surfaces.
+    replace(viewport, '        renderedIndexesRef,\n        updateRenderedIndexesForViewport,',
+        '        renderedIndexesRef: cardWindow ? renderedIndexesRef : requested,\n        updateRenderedIndexesForViewport,');
+    replace(grid, '        fallbackIndexRef: focusedIndexRef,', '        fallbackIndexRef: focusedIndexRef,\n        cardWindow: cardFrameOptions, items: gridItems,');
+    replace(grid, "import { playFlyIn } from '../transitions/morphFlyIn';",
+        "import { IosGridFace, IosGridFrame } from './IosGridFace';\nimport { useIosGridMotion, useIosGridPaint } from './useIosGridMotion';");
+    block(grid, '    // Refs for direct DOM manipulation', '    // Cleanup deferred focus state commits', '');
+    replace(grid, '    const memoizedCards = useMemo(() => {', `    const cardWrapperRefs = useRef<(HTMLDivElement | null)[]>([]);
+    const cardFrameStyleCachesRef = useRef<(HexCardFrameStyleCache | undefined)[]>([]);
+    const memoizedCards = useMemo(() => {`);
+    block(grid, '    createHexCardFrameStyleCache,', '\n', '');
+    block(grid, '                <div\n                    key={`${mode}-${item.id}`}', '                    <motion.div\n                        // The fly-in',
+        '                <IosGridFrame key={`${mode}-${item.id}`} index={idx} nodes={cardWrapperRefs} caches={cardFrameStyleCachesRef}\n                    {...{ [GRID_CARD_ITEM_ID_ATTR]: String(item.id) }}>\n');
+    const fly = 'src/library/suites/grid/transitions/morphFlyIn.ts';
+    replace(fly, 'flyIn: CollectionMorphFlyIn): void => {', 'flyIn: CollectionMorphFlyIn): Animation | undefined => {');
+    replace(fly, '    card.animate(keyframes, timing);', '    return card.animate(keyframes, timing);');
+    block(grid, '                    <motion.div\n                        // The fly-in', '                        initial={isMorphHero',
+        '                    <IosGridFace removing={isRemovingTrack} fly={morphFlyIn}\n');
+    replace(grid, '                        </div>}\n                    </motion.div>\n                </div>', '                        </div>}\n                    </IosGridFace>\n                </IosGridFrame>');
+    replace(grid, "                            willChange: 'transform, opacity',", '                            // IosGridFace owns the temporary compositing hint.');
     // A drag only needs to move and shade cards. Z order and inherited
     // button variables fan out to the entire card subtree in WebKit.
     const styles = 'src/library/suites/grid/shared/hexCardTransform.ts';
     replace(styles, '    cache: HexCardFrameStyleCache\n): boolean => {',
         '    cache: HexCardFrameStyleCache,\n    moving = false,\n): boolean => {');
     replace(styles, '    if (cache.zIndex !== frame.zIndex) {',
-        `    if (moving && cache.playPointerEvents === frame.playPointerEvents
-        && cache.queuePointerEvents === frame.queuePointerEvents) return didWrite;
+        `    const sameControls = cache.playPointerEvents === frame.playPointerEvents
+        && cache.queuePointerEvents === frame.queuePointerEvents;
+    if (moving && sameControls) return didWrite;
 
     if (cache.zIndex !== frame.zIndex) {`);
-    // Match the canvas's Motion render pass. A second requestAnimationFrame
-    // leaves card falloff one frame behind the finger, including during inertia.
-    replace(grid, 'import { motion, useMotionValue, animate, AnimatePresence, useDragControls, useIsPresent }',
-        'import { frame, cancelFrame, motion, useMotionValue, animate, AnimatePresence, useDragControls, useIsPresent }');
-    replace(grid, `        let rafId: number | null = null;
+    replace(styles, '    if (cache.display !== frame.display) {',
+        "    if (cache.display === 'none') moving = false;\n    if (cache.display !== frame.display) {");
+    replace(grid, '                    dragControls.start(event);',
+        '                    keyboardTarget.current = null;\n                    gridMotion.press();\n                    dragControls.start(event);');
+    replace(grid, '    const pendingFocusCommitTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);',
+        '    const movingRef = useRef(false);');
+    replace(grid, 'isDraggingRef.current || pendingFocusCommitTimeoutRef.current', 'movingRef.current');
+    replace(grid, 'holdBackground: () => isDraggingRef.current', 'holdBackground: () => movingRef.current');
+    replace(grid, '&& !isDraggingRef.current && !dragX.isAnimating()', '&& !movingRef.current && !dragX.isAnimating()');
+    block(grid, '        if (pendingFocusCommitTimeoutRef.current) {\n            clearTimeout(pendingFocusCommitTimeoutRef.current);\n            pendingFocusCommitTimeoutRef.current = null;',
+        '        const safeIndex =', '');
+    block(grid, '    const scheduleFocusedIndexCommit =', '    // Keep the focused card', `    const keyboardTarget = useRef<{ index: number; id: string } | null>(null);
+    const gridMotion = useIosGridMotion(dragX, dragY, isDraggingRef, movingRef, () => {
+        keyboardTarget.current = null;
+        paintCards(false);
+        commitFocusedIndex();
+        flushHeldResourceSnapshot();
+        persistNavigationState(focusedIndexRef.current);
+    });
 
-        const update = () => {
-            if (rafId !== null) return;
-            rafId = requestAnimationFrame(() => {
-                rafId = null;`,
-        `        let settleTimer: number | undefined;
-        const paintCards = (moving: boolean) => {`);
+`);
+    block(grid, '        scheduleFocusedIndexCommit(240);', '    }, [\n        containerSize.height,', '');
+    replace(grid, '        scheduleFocusedIndexCommit,', '        // Motion completion owns the final focus.');
+    replace(grid, '        const deltaScale = (event.deltaMode === 1',
+        '        keyboardTarget.current = null;\n        const deltaScale = (event.deltaMode === 1');
+    // Arrow keys and Enter share the intended destination while a spring is
+    // moving. Keep React focus and persistence on the normal settle path.
+    replace(grid, '        const handleKeyDown = (e: KeyboardEvent) => {', `        const handleKeyDown = (e: KeyboardEvent) => {
+            const targetCard = keyboardTarget.current;
+            const focusedIndex = targetCard && gridItems[targetCard.index] && String(gridItems[targetCard.index].id) === targetCard.id
+                ? targetCard.index : focusedIndexRef.current;
+            if (!gridItems[focusedIndex] || !baseCoords[focusedIndex]) return;`);
+    replace(grid, '                    centerOnIndex(bestNextIdx, true);',
+        '                    keyboardTarget.current = { index: bestNextIdx, id: String(gridItems[bestNextIdx].id) };\n                    centerOnIndex(bestNextIdx, true);');
+    block(grid, '        commitFocusedIndex(index);\n        updateRenderedIndexesForViewport(targetX, targetY, true);',
+        '            animate(dragX, targetX,', '        if (snap) {\n');
+    replace(grid, '        } else {\n            dragX.set(targetX);', `        } else {
+            dragX.stop();
+            dragY.stop();
+            commitFocusedIndex(index);
+            updateRenderedIndexesForViewport(targetX, targetY, true);
+            dragX.set(targetX);`);
+    block(grid, '                        onDragStart={() => {', '                        style={{ x: dragX, y: dragY,',
+        '                        onDragStart={gridMotion.begin}\n                        onDragEnd={gridMotion.release}\n');
+    block(grid, '    // Cleanup deferred focus state commits on unmount', '                const dx = dragX.get();',
+        '    function paintCards(moving: boolean) {\n');
+    replace(grid, '                    const frame = computeHexCardFrame(coord, dx, dy, cardFrameOptions);', `                    const cx = coord.baseX + dx;
+                    const cy = coord.baseY + dy;
+                    const { viewportWidth, viewportHeight, cardWidth, cardHeight, visibilityBuffer } = cardFrameOptions;
+                    if (Math.abs(cx) > (viewportWidth + cardWidth) / 2 + visibilityBuffer ||
+                        Math.abs(cy) > (viewportHeight + cardHeight) / 2 + visibilityBuffer) {
+                        const cache = cardFrameStyleCachesRef.current[i];
+                        const el = cardWrapperRefs.current[i];
+                        if (el && cache && cache.display !== 'none') el.style.display = cache.display = 'none';
+                        continue;
+                    }
+                    const frame = computeHexCardFrame(coord, dx, dy, cardFrameOptions);
+                    if (frame.playOpacity === '0') frame.playPointerEvents = 'none';
+                    if (frame.queueOpacity === '0') frame.queuePointerEvents = 'none';`);
     replace(grid, 'applyHexCardFrameStyles(el, frame, cache);', 'applyHexCardFrameStyles(el, frame, cache, moving);');
-    replace(grid, `                focusedIndexRef.current = closestIdx;
-            });
-        };
-
-        // Run once immediately to position all cards
-        update();`, `                focusedIndexRef.current = closestIdx;
-        };
-        const settle = () => paintCards(false);
-        const pan = () => {
-            paintCards(true);
-            window.clearTimeout(settleTimer);
-            settleTimer = window.setTimeout(settle, 80);
-        };
-        const update = () => { frame.preRender(pan); };
-        settle();`);
-    replace(grid, '            if (rafId !== null) cancelAnimationFrame(rafId);',
-        '            window.clearTimeout(settleTimer);\n            cancelFrame(pan);');
+    block(grid, '                focusedIndexRef.current = closestIdx;\n            });',
+        '    // Setup arrow keyboard navigation',
+        '                focusedIndexRef.current = closestIdx;\n    }\n    useIosGridPaint(dragX, dragY, movingRef, paintCards, memoizedCards);\n\n');
+    const parts = shared + 'polaroidCardParts.tsx';
+    replace(parts, '                src={getSizedCoverUrl(item.coverUrl, 512)}',
+        '                key={item.coverUrl}\n                src={getSizedCoverUrl(item.coverUrl, 512)}');
+    replace(parts, '                    if (el && el.complete) {', '                    if (el && el.complete && el.naturalWidth) {');
+    replace(parts, '                        setTimeout(() => {\n                            placeholder.style.display = \'none\';\n                        }, 350);',
+        "                        placeholder.style.display = 'none';");
+    replace(parts, '            <div className="absolute inset-0 bg-zinc-300/40 dark:bg-zinc-700/40 transition-opacity duration-350',
+        '            <div key={item.coverUrl + "-placeholder"} className="absolute inset-0 bg-zinc-300/40 dark:bg-zinc-700/40 transition-opacity duration-350');
 }

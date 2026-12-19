@@ -128,13 +128,38 @@ export async function refreshIosPlaybackSnapshot(isCurrent = () => true): Promis
     if (!audio) return null;
     try {
         const snapshot = await audio.getSnapshot();
-        if (!isCurrent()) return null;
+        if (!isCurrent() || !Number.isSafeInteger(snapshot?.generation) || !Number.isSafeInteger(snapshot?.sequence)
+            || (!snapshot.trackId && snapshot.state !== 'idle')) return null;
         acceptIosPlaybackSnapshot(snapshot);
         return clock.snapshot;
     } catch (error) {
         console.warn('[folia-ios-audio] getSnapshot failed', error);
         return null;
     }
+}
+
+// An explicit idle snapshot permits restoring the saved song. A silent native
+// bridge may still be playing, so never replace its item on a failed read.
+export async function refreshIosRestoreSnapshot(isCurrent: () => boolean) {
+    if (!plugin()) return undefined;
+    for (let attempt = 0; attempt < 2 && isCurrent(); attempt++) {
+        let live = true;
+        let timer: number | undefined;
+        try {
+            const snapshot = await Promise.race([
+                refreshIosPlaybackSnapshot(() => live && isCurrent()),
+                new Promise<null>(resolve => {
+                    timer = window.setTimeout(() => resolve(null), 600);
+                }),
+            ]);
+            if (snapshot) return snapshot;
+        } finally {
+            live = false;
+            window.clearTimeout(timer);
+        }
+        if (attempt === 0) await new Promise(resolve => window.setTimeout(resolve, 100));
+    }
+    return null;
 }
 
 export function subscribeIosPlayback(handler: () => void): () => void {
@@ -181,7 +206,8 @@ export function getIosHandoffAutoplay(sequence: number | undefined, fallback: bo
 }
 
 export function canAdoptIosPlayback(song: SongResult, ref: string, generation: number): boolean {
-    return clock.snapshot?.generation === generation && clock.snapshot.trackId === getPlaybackSongKey(song) && clock.snapshot.ref === ref;
+    return clock.snapshot?.generation === generation && clock.snapshot.trackId === getPlaybackSongKey(song) && clock.snapshot.ref === ref
+        && (!song.iosQueueItemId || !clock.snapshot.queueItemId || song.iosQueueItemId === clock.snapshot.queueItemId);
 }
 
 export function startIosNativeTrack(

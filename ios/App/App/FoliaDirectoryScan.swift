@@ -9,6 +9,7 @@
 
 import AVFoundation
 import Foundation
+import CryptoKit
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -45,6 +46,141 @@ enum FoliaCoverThumbnail {
         CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.86] as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { throw CocoaError(.fileWriteUnknown) }
         return (bytes as Data, alpha ? "image/png" : "image/jpeg")
+    }
+}
+
+/// Derived files only. ImageIO runs outside the lock. Removal invalidates
+/// outstanding renders before touching the directory, even on a failed write.
+final class FoliaThumbnailCache {
+    static let shared = FoliaThumbnailCache(root: FileManager.default.urls(for: .cachesDirectory,
+        in: .userDomainMask)[0].appendingPathComponent("FoliaThumbnails-v1", isDirectory: true))
+
+    private let root: URL
+    private let budget: Int
+    private let lock = NSLock()
+    private var epoch = 0
+    private var sizes: [URL: Int]?
+    private var total = 0
+    private let files = FileManager.default
+
+    init(root: URL, budget: Int = 128 * 1024 * 1024) {
+        self.root = root
+        self.budget = budget
+    }
+
+    var generation: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return epoch
+    }
+
+    func invalidate(_ digest: String? = nil) {
+        lock.lock()
+        defer { lock.unlock() }
+        epoch &+= 1
+        if let digest {
+            for size in [256, 512, 1024] {
+                let url = path(digest, size)
+                try? files.removeItem(at: url)
+                total -= sizes?.removeValue(forKey: url) ?? 0
+            }
+        } else {
+            try? files.removeItem(at: root)
+            sizes = nil
+            total = 0
+        }
+    }
+
+    private func path(_ digest: String, _ size: Int) -> URL {
+        root.appendingPathComponent("\(digest)-\(size)")
+    }
+
+    // Only generated PNG/JPEG bytes enter the cache. Check the payload without
+    // decoding a bitmap or retaining any artwork in the host between reads.
+    func read(_ digest: String, size: Int) -> (data: Data, mime: String)? {
+        lock.lock()
+        defer { lock.unlock() }
+        let url = path(digest, size)
+        guard let bytes = try? Data(contentsOf: url) else { return nil }
+        let data = bytes.dropFirst(32)
+        guard !data.isEmpty, bytes.prefix(32).elementsEqual(SHA256.hash(data: data)) else {
+            try? files.removeItem(at: url)
+            total -= sizes?.removeValue(forKey: url) ?? 0
+            return nil
+        }
+        try? files.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        return (Data(data), data.first == 0x89 ? "image/png" : "image/jpeg")
+    }
+
+    func store(_ data: Data, digest: String, size: Int, generation: Int) {
+        guard data.count + 32 <= budget else { return }
+        var bytes = Data(SHA256.hash(data: data))
+        bytes.append(data)
+        lock.lock()
+        defer { lock.unlock() }
+        guard epoch == generation else { return }
+        do {
+            try files.createDirectory(at: root, withIntermediateDirectories: true)
+            if sizes == nil { try indexFiles() }
+            let url = path(digest, size)
+            try bytes.write(to: url, options: .atomic)
+            total += bytes.count - (sizes?.updateValue(bytes.count, forKey: url) ?? 0)
+            if total > budget { try trim() }
+        } catch {
+            // Cache eviction by iOS or a full disk must not fail the scheme task.
+            sizes = nil
+        }
+    }
+
+    private func indexFiles() throws {
+        let urls = try files.contentsOfDirectory(at: root, includingPropertiesForKeys: [.fileSizeKey])
+        var index = [URL: Int]()
+        for url in urls {
+            index[url] = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        }
+        sizes = index
+        total = index.values.reduce(0, +)
+    }
+
+    private func trim() throws {
+        try indexFiles()
+        guard let index = sizes else { return }
+        let oldest = index.keys.map { url in
+            (url, (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date.distantPast)
+        }.sorted { $0.1 < $1.1 }
+        for (url, _) in oldest where total > budget * 9 / 10 {
+            try files.removeItem(at: url)
+            total -= sizes?.removeValue(forKey: url) ?? 0
+        }
+    }
+}
+
+/// One operation per key, with independent consumers. All membership changes
+/// and deliveries are serialized on the scheme handler's main queue.
+final class FoliaCoverRequests<Consumer: Hashable> {
+    private var operations: [String: BlockOperation] = [:]
+    private var members: [String: Set<Consumer>] = [:]
+
+    func join(_ key: String, _ consumer: Consumer) -> BlockOperation? {
+        members[key, default: []].insert(consumer)
+        guard operations[key] == nil else { return nil }
+        let operation = BlockOperation()
+        operations[key] = operation
+        return operation
+    }
+
+    func cancel(_ key: String, _ consumer: Consumer) {
+        members[key]?.remove(consumer)
+        if members[key]?.isEmpty == true {
+            members[key] = nil
+            operations.removeValue(forKey: key)?.cancel()
+        }
+    }
+
+    func finish(_ key: String, _ operation: BlockOperation) -> Set<Consumer> {
+        guard operations[key] === operation else { return [] }
+        operations[key] = nil
+        return members.removeValue(forKey: key) ?? []
     }
 }
 

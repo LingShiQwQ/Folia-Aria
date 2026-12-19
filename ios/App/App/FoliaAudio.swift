@@ -138,7 +138,8 @@ public class FoliaAudioPlugin: CAPPlugin, CAPBridgedPlugin {
                 // A background advance may overtake the page while it prepares lyrics.
                 // Adoption only acknowledges the exact item already sounding.
                 guard self.native.generation == expected, self.native.track?.id == track.id,
-                      self.native.track?.ref == track.ref else {
+                      self.native.track?.ref == track.ref,
+                      self.native.queueItemId == nil || self.native.queueItemId == call.getString("queueItemId") else {
                     call.reject("播放项已切换")
                     return
                 }

@@ -164,7 +164,7 @@ export const usePlaybackStore = create`);
             const snapshot = getIosPlaybackSnapshot();
             const adopt = snapshot && canAdoptIosPlayback(restoredSong, nativeRef, snapshot.generation);
             startIosNativeTrack(restoredSong, nativeRef, takeResumeTime(pendingResumeTimeRef), iosAutoplay ?? false, {
-                adoptGeneration: adopt ? snapshot.generation : snapshot?.automatic ? iosResumeGeneration : undefined,
+                adoptGeneration: adopt ? snapshot.generation : iosResumeGeneration,
                 queueItemId: restoredSong.iosQueueItemId,
             });
         } else if ('file' in audio) {`);
@@ -186,8 +186,9 @@ export const usePlaybackStore = create`);
     const savedQueue = sameRows ? queue.map((row, index) => ({ ...row, iosQueueItemId: row.iosQueueItemId ?? liveQueue[index].iosQueueItemId })) : queue;
     const sanitizedQueue = savedQueue`);
     imports(session, "import { restorePlaybackSourceForSong, type RestorePlaybackSourceOutcome } from './restorePlaybackSource';",
-        'refreshIosPlaybackSnapshot');
-    replace(session, '                if (!lastSong) {\n                    return;\n                }', `                const native = await refreshIosPlaybackSnapshot();
+        'refreshIosRestoreSnapshot');
+    replace(session, '                if (!lastSong) {\n                    return;\n                }', `                const native = await refreshIosRestoreSnapshot(() => askedSongKeyRef.current === null);
+                if (native === null) return;
                 if (native?.trackId) {
                     const records = (await getLocalSongs()).filter(song => song.nativeAudioRef === native.ref);
                     const [running] = buildLocalQueue(records).filter(song => getPlaybackSongKey(song) === native.trackId);
