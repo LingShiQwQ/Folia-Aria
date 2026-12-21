@@ -111,8 +111,8 @@ import { refreshIosRestoreSnapshot }`);
         '                    if (!running) return;\n                    lastSong = { ...running, iosQueueItemId: native.queueItemId };');
 
     const grid = 'src/library/suites/grid/collection/GridView.tsx';
-    replace(grid, "import { IosGridCell, IosGridFace, IosGridFrame }", `import { rememberGrid, restoredGrid, rememberPanel, panelOpen } from '../../../../services/iosWallRecovery';
-import { IosGridCell, IosGridFace, IosGridFrame }`);
+    replace(grid, "import { IosGridFace, IosGridFrame }", `import { rememberGrid, restoredGrid, rememberPanel, panelOpen } from '../../../../services/iosWallRecovery';
+import { IosGridFace, IosGridFrame }`);
     replace(grid, 'resolveGridRestoreTarget(readStoredGridViewState(navigationStorageKey),',
         'resolveGridRestoreTarget(restoredGrid(collection?.id) ?? readStoredGridViewState(navigationStorageKey),');
     replace(grid, '        sessionStorage.setItem(navigationStorageKey, JSON.stringify(state));',
