@@ -18,6 +18,7 @@ const APP_GROUP = '504EC3061FED79650016851F';
 
 // 新文件：文件名 →（文件引用 id，编译文件 id）
 const FILES = [
+    { name: 'FoliaDiagnostics.swift', ref: 'FA120000000000000000000F', build: 'FA1200000000000000000010' },
     { name: 'FoliaWebPackage.swift', ref: 'FA120000000000000000000D', build: 'FA120000000000000000000E' },
     { name: 'FoliaLocal.swift', ref: 'FA1200000000000000000001', build: 'FA1200000000000000000002' },
     { name: 'FoliaBridgeViewController.swift', ref: 'FA1200000000000000000003', build: 'FA1200000000000000000004' },

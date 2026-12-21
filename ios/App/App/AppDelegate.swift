@@ -3,7 +3,8 @@ import Capacitor
 
 class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        NSLog("[folia-lifecycle] app:launch pid=%d", ProcessInfo.processInfo.processIdentifier)
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "-"
+        FoliaDiagnostics.record("app:launch build=\(build) iOS=\(UIDevice.current.systemVersion)")
         do { try FileManager.default.createDirectory(at: FoliaLibraryStore.music, withIntermediateDirectories: true) }
         catch { NSLog("Folia Music folder: %@", error.localizedDescription) }
         return true

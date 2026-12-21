@@ -21,6 +21,7 @@ export function patchWallRecovery(replace) {
     replace('src/App.tsx', "import { useAppViewStore } from './stores/useAppViewStore';",
         `import { useAppViewStore } from './stores/useAppViewStore';
 import { isIosPlatform } from './services/iosRuntime';
+import { traceIosLifecycle } from './services/iosLocalMusic';
 import { retryBlocked } from './services/iosWallRecovery';`);
     // Release Bravais in the same commit that presents the player. Keep
     // explicit wall handoffs and cover flights under their own controllers.
@@ -34,6 +35,15 @@ import { retryBlocked } from './services/iosWallRecovery';`);
     }, [protectingQueue, recoveryPanel]);
     const releaseLibrary = recoveryPanel || (isIosPlatform() && isWallLibrarySuite(activeLibrarySuiteId));
     const shouldMountVisualizer = !recoveryPanel && shouldMountPlayerVisualizer({`);
+    replace('src/App.tsx', '        handoffKeepsVisualizer: wallHandoff.keepsVisualizer,\n    });',
+        `        handoffKeepsVisualizer: wallHandoff.keepsVisualizer,
+    });
+    const activePanelTab = useAppViewStore(state => state.isPanelOpen ? state.panelTab : 'closed');
+    useEffect(() => {
+        if (isIosPlatform() && currentView === 'player') {
+            traceIosLifecycle(\`app:panel tab=\${activePanelTab} recovery=\${recoveryPanel} visible=\${shouldMountVisualizer}\`);
+        }
+    }, [currentView, activePanelTab, recoveryPanel, shouldMountVisualizer]);`);
     replace('src/App.tsx', '                data-testid="player-visual-surface"',
         '                data-testid="player-visual-surface"\n                data-ios-recovery-panel={recoveryPanel || undefined}');
     const nav = 'src/hooks/useAppNavigation.ts';

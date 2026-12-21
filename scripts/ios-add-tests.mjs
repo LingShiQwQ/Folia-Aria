@@ -80,6 +80,8 @@ pbx = after(pbx, `\t\t\t\t${T.testFileRef} /* PlaybackLyricTests.swift */,\n`, `
 pbx = after(pbx, `\t\t\t\t${T.testBuildFile} /* PlaybackLyricTests.swift in Sources */,\n`, `\t\t\t\t${S.scanTestsBuildFile} /* DirectoryScanTests.swift in Sources */,\n\t\t\t\t${S.scanSourceBuildFile} /* FoliaDirectoryScan.swift in Sources */,\n`);
 
 for (const { name, ref, build, source } of [
+    { name: 'FoliaDiagnostics.swift', ref: 'FA130000000000000000000F', build: 'FA1300000000000000000010', source: '../App/' },
+    { name: 'DiagnosticLogTests.swift', ref: 'FA1300000000000000000011', build: 'FA1300000000000000000012' },
     { name: 'NowPlayingProgressTests.swift', ref: 'FA1300000000000000000005', build: 'FA1300000000000000000006' },
     { name: 'FoliaNowPlayingProgress.swift', ref: 'FA1300000000000000000007', build: 'FA1300000000000000000008', source: '../App/' },
     { name: 'FoliaWebPackage.swift', ref: 'FA1300000000000000000009', build: 'FA130000000000000000000A', source: '../App/' },

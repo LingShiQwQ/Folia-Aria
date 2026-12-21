@@ -61,7 +61,7 @@ public class FoliaBridgeViewController: CAPBridgeViewController {
     override open func didReceiveMemoryWarning() {
         super.didReceiveMemoryWarning()
         webView?.evaluateJavaScript("window.dispatchEvent(new Event('folia:memory'))", completionHandler: nil)
-        NSLog("[folia-lifecycle] memory:warning pid=%d", ProcessInfo.processInfo.processIdentifier)
+        FoliaDiagnostics.record("memory:warning")
     }
 }
 
@@ -204,25 +204,25 @@ private final class FoliaNavigationTrace: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        NSLog("[folia-lifecycle] web:load-start pid=%d", ProcessInfo.processInfo.processIdentifier)
+        FoliaDiagnostics.record("web:load-start")
         original.webView?(webView, didStartProvisionalNavigation: navigation)
     }
 
     @MainActor static func publishThermalState(_ webView: WKWebView) {
         let level = ProcessInfo.processInfo.thermalState.rawValue
-        NSLog("[folia-lifecycle] thermal:state level=%ld pid=%d", level, ProcessInfo.processInfo.processIdentifier)
+        FoliaDiagnostics.record("thermal:state level=\(level)")
         webView.evaluateJavaScript("window.foliaThermalLevel=\(level);window.dispatchEvent(new CustomEvent('folia:thermal',{detail:window.foliaThermalLevel}))",
                                    completionHandler: nil)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        NSLog("[folia-lifecycle] web:load-finish pid=%d", ProcessInfo.processInfo.processIdentifier)
+        FoliaDiagnostics.record("web:load-finish")
         original.webView?(webView, didFinish: navigation)
         Self.publishThermalState(webView)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        NSLog("[folia-lifecycle] web:process-terminated pid=%d", ProcessInfo.processInfo.processIdentifier)
+        FoliaDiagnostics.record("web:process-terminated")
         original.webViewWebContentProcessDidTerminate?(webView)
     }
 }

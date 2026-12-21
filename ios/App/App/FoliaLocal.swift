@@ -1,8 +1,29 @@
 import AVFoundation
 import Capacitor
 import Foundation
+import QuickLook
 import UIKit
 import UniformTypeIdentifiers
+
+/// Share a stable copy of both segments, even if WebKit reloads mid-preview.
+private final class FoliaLogPreview: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
+    private let file = FileManager.default.temporaryDirectory
+        .appendingPathComponent("Folia-\(UUID().uuidString).txt")
+
+    init(_ data: Data) throws {
+        super.init()
+        try data.write(to: file, options: [.atomic, .completeFileProtection])
+    }
+
+    func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
+        file as NSURL
+    }
+    func previewControllerDidDismiss(_ controller: QLPreviewController) {
+        try? FileManager.default.removeItem(at: file)
+    }
+    deinit { try? FileManager.default.removeItem(at: file) }
+}
 
 /// 目录曲目由书签和相对路径原位访问；旧版沙盒文件继续按原引用读取。
 @objc(FoliaLocalPlugin)
@@ -13,6 +34,7 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "pickAudio", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "pickFolder", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "trace", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "showDiagnostics", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readFile", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readTags", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "coverAsset", returnType: CAPPluginReturnPromise),
@@ -32,9 +54,32 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
     private var activePickerDelegate: FoliaPickerDelegate?
 
     @objc func trace(_ call: CAPPluginCall) {
-        let line = call.getString("line") ?? ""
-        NSLog("[folia-lifecycle] pid=%d %@", ProcessInfo.processInfo.processIdentifier, String(line.prefix(512)))
+        FoliaDiagnostics.recordWeb(call.getString("line") ?? "")
         call.resolve()
+    }
+
+    private var logPreview: FoliaLogPreview?
+
+    @objc func showDiagnostics(_ call: CAPPluginCall) {
+        FoliaDiagnostics.snapshot { result in
+            guard let presenter = self.bridge?.viewController, presenter.presentedViewController == nil else {
+                call.reject("Cannot present diagnostics")
+                return
+            }
+            do {
+                let data = try result.get()
+                guard !data.isEmpty else { call.reject("No diagnostic events"); return }
+                let source = try FoliaLogPreview(data)
+                self.logPreview = source
+                let preview = QLPreviewController()
+                preview.dataSource = source
+                preview.delegate = source
+                presenter.present(preview, animated: true)
+                call.resolve()
+            } catch {
+                call.reject("Cannot open diagnostics")
+            }
+        }
     }
 
     @objc func pickAudio(_ call: CAPPluginCall) {
@@ -80,7 +125,7 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
     /// 整目录导入：选一个音乐根目录，递归扫描子目录里的音频，在各自目录内配对同名歌词。
     /// 曲目 id 由「来源标识 + 相对路径」决定，重复扫描同一棵树会原地更新已有记录。
     @objc func pickFolder(_ call: CAPPluginCall) {
-        NSLog("[folia-lifecycle] folder:request id=%@", call.callbackId ?? "-")
+        FoliaDiagnostics.record("folder:request")
         if let sourceID = call.getString("sourceID") {
             Self.scanQueue.async {
                 do {
@@ -114,30 +159,29 @@ public class FoliaLocalPlugin: CAPPlugin, CAPBridgedPlugin {
             let empty: [String: Any] = ["cancelled": true, "root": "", "scanned": 0, "indexed": 0,
                                         "directories": 0, "truncated": false, "tracks": [], "failures": []]
             guard !cancelled, let root = urls.first else {
-                NSLog("[folia-lifecycle] folder:cancelled id=%@", call.callbackId ?? "-")
+                FoliaDiagnostics.record("folder:cancelled")
                 call.resolve(empty)
                 return
             }
-            NSLog("[folia-lifecycle] folder:selected id=%@", call.callbackId ?? "-")
+            FoliaDiagnostics.record("folder:selected")
             Self.scanQueue.async { self.scanFolder(root, call: call) }
         }
         activePickerDelegate = delegate
         picker.delegate = delegate
-        NSLog("[folia-lifecycle] folder:present id=%@", call.callbackId ?? "-")
+        FoliaDiagnostics.record("folder:present")
         presenter.present(picker, animated: true) {
-            NSLog("[folia-lifecycle] folder:presented id=%@", call.callbackId ?? "-")
+            FoliaDiagnostics.record("folder:presented")
         }
     }
 
     private func scanFolder(_ root: URL, call: CAPPluginCall) {
         let start = ProcessInfo.processInfo.systemUptime
-        NSLog("[folia-lifecycle] folder:scan-start id=%@", call.callbackId ?? "-")
+        FoliaDiagnostics.record("folder:scan-start")
         let scoped = root.startAccessingSecurityScopedResource()
         defer { if scoped { root.stopAccessingSecurityScopedResource() } }
         let result = FoliaDirectoryScanner.scan(root: root, libraryDir: FoliaLibraryStore.sourceIndex)
         let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1_000
-        NSLog("[folia-lifecycle] folder:scan-finish id=%@ elapsed=%.0fms tracks=%ld failures=%ld",
-              call.callbackId ?? "-", elapsed, result.tracks.count, result.failures.count)
+        FoliaDiagnostics.record("folder:scan-finish elapsedMs=\(Int(elapsed)) tracks=\(result.tracks.count) failures=\(result.failures.count)")
         call.resolve(["cancelled": false, "root": root.lastPathComponent, "scanned": result.audioCount,
                       "indexed": result.tracks.count, "directories": result.directories,
                       "truncated": result.truncated, "tracks": result.tracks, "failures": result.failures])

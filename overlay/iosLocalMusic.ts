@@ -65,6 +65,7 @@ interface FoliaLocalPlugin {
     pickAudio?: (options?: { expectedRootName?: string }) => Promise<FoliaPickResult>;
     pickFolder?: (options?: { sourceID?: string }) => Promise<FoliaFolderResult>;
     trace?: (options: { line: string }) => Promise<void>;
+    showDiagnostics?: () => Promise<void>;
     readFile?: (options: { ref: string }) => Promise<{ ref: string; data: string; size: number }>;
     readTags?: (options: { ref: string }) => Promise<NativeTagPayload>;
     coverAsset?: (options: NativeCoverRequest) => Promise<{ exists?: boolean; size?: number }>;
@@ -90,6 +91,18 @@ function nativePlugin(): FoliaLocalPlugin | null {
 /** 只在真的注入过原生插件时成立；Windows 浏览器验证时由测试代码注入同名假插件。 */
 export function isIosNativeRuntime(): boolean {
     return nativePlugin() !== null;
+}
+
+export function hasIosDiagnostics(): boolean {
+    return typeof nativePlugin()?.showDiagnostics === 'function';
+}
+
+export async function showIosDiagnostics(fallback: string): Promise<void> {
+    try {
+        await nativePlugin()?.showDiagnostics?.();
+    } catch {
+        window.alert(fallback);
+    }
 }
 
 export function hasNativeCoverStorage(): boolean {
@@ -148,16 +161,19 @@ export function traceIosLifecycle(message: string): void {
 
 export function installIosLifecycleTrace(): void {
     if (!isIosNativeRuntime()) return;
-    traceIosLifecycle('document:start');
+    const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+    traceIosLifecycle(`document:start kind=${navigation?.type ?? 'unknown'}`);
+    window.addEventListener('pagehide', () => traceIosLifecycle('document:pagehide'));
+    document.addEventListener('visibilitychange', () => traceIosLifecycle(`document:visibility visible=${!document.hidden}`));
     window.addEventListener('folia-database-version-change', () => {
         traceIosLifecycle('document:database-reload');
     });
     window.addEventListener('error', event => {
-        traceIosLifecycle(`document:error ${JSON.stringify(event.message)}`);
+        traceIosLifecycle(`document:error kind=${event.error?.name ?? 'Error'} line=${event.lineno} column=${event.colno}`);
     });
     window.addEventListener('unhandledrejection', event => {
-        const message = event.reason instanceof Error ? event.reason.message : String(event.reason);
-        traceIosLifecycle(`document:unhandled-rejection ${JSON.stringify(message)}`);
+        const kind = event.reason instanceof Error ? event.reason.name : typeof event.reason;
+        traceIosLifecycle(`document:unhandled-rejection kind=${kind}`);
     });
 }
 

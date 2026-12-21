@@ -840,7 +840,7 @@ export const openPagePonderFromSettings = (): void => {
 export const openPonderNavigation = (): void => {`);
 const helpPage = 'src/components/modal/settings/pages/HelpPage.tsx';
 replaceMobileAnchor(helpPage, "import { openPonderNavigation } from '../../../../services/ponder/pagePonderTarget';",
-    "import { getPagePonderFromSettings, openPagePonderFromSettings, openPonderNavigation } from '../../../../services/ponder/pagePonderTarget';\nimport { isIosNativeRuntime } from '../../../../services/iosLocalMusic';");
+    "import { getPagePonderFromSettings, openPagePonderFromSettings, openPonderNavigation } from '../../../../services/ponder/pagePonderTarget';\nimport { hasIosDiagnostics, showIosDiagnostics, isIosNativeRuntime } from '../../../../services/iosLocalMusic';\nimport { FileText } from 'lucide-react';");
 replaceMobileAnchor(helpPage, '                    onClick={openPonderNavigation}\n                />', `                    onClick={openPonderNavigation}
                 />
                 {isIosNativeRuntime() && getPagePonderFromSettings() && <Tile
@@ -849,6 +849,13 @@ replaceMobileAnchor(helpPage, '                    onClick={openPonderNavigation
                     title={t('ponder.openPage')}
                     line={t('help.iosPageHint')}
                     onClick={openPagePonderFromSettings}
+                />}
+                {hasIosDiagnostics() && <Tile
+                    testId="help-ios-diagnostics"
+                    icon={FileText}
+                    title={t('help.iosDiagnostics')}
+                    line={t('help.iosDiagnosticsHint')}
+                    onClick={() => void showIosDiagnostics(t('help.iosDiagnosticsFallback'))}
                 />}`);
 const ponderBasics = 'src/components/ponder/targets/basics/ponderBasics.target.ts';
 replaceMobileAnchor(ponderBasics, "import type { PonderSceneScript, PonderTargetDefinition } from '../../../../types/ponder';",
@@ -868,8 +875,15 @@ replaceMobileAnchor('src/i18n/locales/zh-CN.ts', '    "ponderDescription": "了�
     '    "ponderDescription": "了解 Folia 的基本操作与运行逻辑",\n    "iosPageHint": "查看打开设置前所在页面的操作说明。",\n    "iosGuideLocation": "在 iPhone 或 iPad 上，打开「设置 → 帮助 → 思索当前页面」查看所在页面的操作说明。",');
 replaceMobileAnchor('src/i18n/locales/en.ts', `    "ponderDescription": "Learn Folia's basic controls and operating model",`,
     `    "ponderDescription": "Learn Folia's basic controls and operating model",
+    "iosDiagnostics": "Device logs",
+    "iosDiagnosticsHint": "View and share recent playback and page reload events saved on this device.",
+    "iosDiagnosticsFallback": "Could not open logs. Check Folia-Aria → Diagnostics in Files.",
     "iosPageHint": "Learn how to use the page you opened Settings from.",
     "iosGuideLocation": "On iPhone or iPad, open Settings → Help → Ponder this page for a guide to the page you were using.",`);
+replaceMobileAnchor('src/i18n/locales/zh-CN.ts', '    "iosPageHint":', `    "iosDiagnostics": "设备日志",
+    "iosDiagnosticsHint": "查看和分享本机保存的播放与界面重载记录。",
+    "iosDiagnosticsFallback": "暂时无法打开日志，请在「文件」中查看 Folia-Aria → Diagnostics。",
+    "iosPageHint":`);
 replaceMobileAnchor('src/i18n/locales/zh-CN.ts', '  "localMusic": {\n    "iosMatch":', '  "localMusic": {\n    "importNavigationFailed": "歌曲已导入。当前无法打开曲库，请从首页进入。",\n    "iosMatch":');
 replaceMobileAnchor('src/i18n/locales/en.ts', '  "localMusic": {\n    "iosMatch":', '  "localMusic": {\n    "importNavigationFailed": "Songs were imported. Open your library from Home.",\n    "iosMatch":');
 for (const label of ['<title>Folia</title>', 'name="apple-mobile-web-app-title" content="Folia"', 'aria-label="Loading Folia"']) {

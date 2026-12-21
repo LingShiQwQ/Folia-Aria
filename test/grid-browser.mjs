@@ -5,6 +5,7 @@ const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const browser = await chromium.launch({ executablePath: process.env.BROWSER_PATH, headless: true });
 const base = 'http://127.0.0.1:5187/';
 try {
+    await checkCollection('diagnostics');
     await checkCollection('grid');
     await checkCollection('bravais');
     await checkCollection('bravais-player');
@@ -112,7 +113,12 @@ async function checkCollection(suite) {
             },
         };
         window.Capacitor = { getPlatform: () => 'ios', Plugins: { FoliaAudio, FoliaLocal: {
-            trace: async () => {},
+            trace: async ({ line }) => {
+                if (suite === 'bravais-player') {
+                    sessionStorage.logProbe = (sessionStorage.logProbe || '') + line + '\n';
+                }
+            },
+            showDiagnostics: suite === 'diagnostics' ? async () => { window.openedDiagnostics = true; } : undefined,
             readTags: async ({ ref }) => ({
                 coverStatus: 'present', coverMime: 'image/png', coverBase64: btoa(pixel + ref),
             }),
@@ -123,6 +129,20 @@ async function checkCollection(suite) {
         } } };
     }, suite);
     await page.goto(base);
+
+    if (suite === 'diagnostics') {
+        await page.locator('[data-bravais-seam-action="settings"]:visible').first().tap();
+        await page.getByTestId('settings-nav-toggle').tap();
+        await page.getByTestId('settings-nav-drawer').getByText('帮助', { exact: true }).tap();
+        const logs = page.getByTestId('help-ios-diagnostics');
+        assert.match(await logs.innerText(), /设备日志/);
+        await logs.tap();
+        await page.waitForFunction(() => window.openedDiagnostics);
+        assert.deepEqual(errors, []);
+        await page.close();
+        console.log('Settings → Help → Device logs reached the native preview');
+        return;
+    }
 
     const grid = suite.startsWith('grid');
     if (grid) {
@@ -330,6 +350,9 @@ async function checkBravaisExpansion(page, suite) {
         await page.waitForFunction(() => window.commands.length);
         assert.deepEqual(await page.evaluate(() => window.commands.map(row => row.adoptGeneration)), [1]);
         assert.equal(await page.evaluate(() => window.wallMounted), false);
+        const log = await page.evaluate(() => sessionStorage.logProbe);
+        assert.match(log, /bravais:play click=1[\s\S]*playback:load click=1[\s\S]*app:panel tab=queue recovery=false visible=true[\s\S]*document:start[\s\S]*playback:adopt/);
+        assert.equal(new Set([...log.matchAll(/page=(\d+) document:start/g)].map(match => match[1])).size, 2);
         await page.goBack();
         await page.waitForFunction(hash => location.hash === hash, collection);
         await page.locator('[data-bravais-kind="track"]').first().waitFor({ state: 'attached' });
