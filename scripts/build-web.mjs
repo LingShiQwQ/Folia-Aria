@@ -492,6 +492,14 @@ fs.copyFileSync(path.join(REPO, 'overlay/iosCoverStore.ts'), path.join(REF, cove
 const coverAssetUrl = 'src/services/localCoverAssetUrl.ts';
 replaceMobileAnchor(coverAssetUrl, "import { getSizedCoverUrl } from '../utils/coverUrl';",
     "import { getSizedCoverUrl } from '../utils/coverUrl';\nimport { hasNativeCoverStorage } from './iosLocalMusic';");
+// Native assets are already cached by digest and thumbnail size. A second
+// fetch into OPFS creates a separate blob and decoded copy at playback start.
+replaceMobileAnchor('src/services/coverCache.ts', '    if (!coverUrl) return null;\n\n    try {\n        const cachedCoverUrl = await getCachedCoverUrl(cacheKey);',
+    `    if (!coverUrl) return null;
+    if (isIosNativeRuntime() && coverUrl.startsWith('folia-cover://asset/')) return coverUrl;
+
+    try {
+        const cachedCoverUrl = await getCachedCoverUrl(cacheKey);`);
 replaceMobileAnchor(coverAssetUrl, '  if (hasElectronCoverProtocol()) {',
     '  if (hasNativeCoverStorage() || hasElectronCoverProtocol()) {');
 // Keep the web fallback's two stored sizes. The iOS scheme can also serve
@@ -624,7 +632,7 @@ fs.copyFileSync(path.join(REPO, 'overlay/iosLibraryMotion.css'), path.join(REF, 
 fs.copyFileSync(path.join(REPO, 'overlay/useIosBravaisArtwork.ts'), path.join(REF, 'src/library/suites/bravais/useIosBravaisArtwork.ts'));
 replaceMobileAnchor(bravaisStage, "import { resolveCurrentLayer, useBravaisStageStore } from './bravaisStageStore';",
     `import { resolveCurrentLayer, useBravaisStageStore } from './bravaisStageStore';
-import { isIosNativeRuntime, traceIosBravaisClick, traceIosLifecycle } from '../../../services/iosLocalMusic';
+import { isIosNativeRuntime, traceIosLifecycle } from '../../../services/iosLocalMusic';
 import { collectionKey } from '../../core/collection/collectionIdentity';
 import { LOCAL_ALL_SONGS_ID } from '../../core/home/localHomeModel';`);
 replaceMobileAnchor(bravaisStage, 'const BravaisStage: React.FC<LibrarySuiteStageProps> = ({',
@@ -640,8 +648,7 @@ replaceMobileAnchor(bravaisStage, '        play: itemKey => displayRef.current?.
             const layer = displayRef.current?.layer;
             if (!layer?.onPlayItem) return;
             if (isIosNativeRuntime() && layer.keepListOnPlay) {
-                const click = traceIosBravaisClick(itemKey, layer.key, useBravaisUiStore.getState().panelFor);
-                layer.onPlayItem(itemKey, { shouldNavigateToPlayer: false, iosBravaisClickId: click });
+                layer.onPlayItem(itemKey, { shouldNavigateToPlayer: false });
                 return;
             }
             layer.onPlayItem(itemKey);
@@ -653,13 +660,23 @@ replaceMobileAnchor(bravaisLayer, '    onPlayItem?: (key: string) => void;',
     '    keepListOnPlay?: boolean;\n    onPlayItem?: (key: string, options?: PlaybackNavigationOptions) => void;');
 const bravaisCollection = 'src/library/suites/bravais/BravaisCollection.tsx';
 replaceMobileAnchor(bravaisCollection, "import type { SongResult } from '../../../types';",
-    "import type { SongResult } from '../../../types';\nimport type { PlaybackNavigationOptions } from '../../../types/appPlayback';");
+    `import type { SongResult } from '../../../types';
+import type { PlaybackNavigationOptions } from '../../../types/appPlayback';
+import { isIosNativeRuntime, traceIosBravaisClick } from '../../../services/iosLocalMusic';
+import { useBravaisUiStore } from './bravaisUiStore';`);
 replaceMobileAnchor(bravaisCollection, '            onPlayItem: (key: string) => {',
     '            onPlayItem: (key: string, options?: PlaybackNavigationOptions) => {');
 replaceMobileAnchor(bravaisCollection, '                latest.current.actions.playTrack(track);',
     '                latest.current.actions.playTrack(track, options);');
 replaceMobileAnchor(bravaisCollection, '        onPlayItem: callbacks.onPlayItem,',
-    "        keepListOnPlay: collection.source === 'local',\n        onPlayItem: callbacks.onPlayItem,");
+    `        keepListOnPlay: collection.source === 'local',
+        onPlayItem: (key, options) => {
+            if (collection.source === 'local' && isIosNativeRuntime()) {
+                const click = traceIosBravaisClick(key, sessionKey, useBravaisUiStore.getState().panelFor);
+                options = { ...options, iosBravaisClickId: click };
+            }
+            callbacks.onPlayItem(key, options);
+        },`);
 replaceMobileAnchor(bravaisCollection, '    }), [callbacks, entries, focus.initialKey,',
     '    }), [callbacks, collection.source, entries, focus.initialKey,');
 

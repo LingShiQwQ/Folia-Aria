@@ -55,6 +55,7 @@ const saved = read();
 export const recovering = Boolean(saved);
 export const retryBlocked = recovering && recentlyAttempted();
 export const restoredVisit = retryBlocked ? undefined : saved;
+export const startInPlayer = retryBlocked || restoredVisit?.view === 'player';
 
 export function armVisit() {
     if (!restoredVisit) return;

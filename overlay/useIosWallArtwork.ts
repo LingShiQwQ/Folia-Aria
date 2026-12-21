@@ -8,7 +8,7 @@ const details = artworkQueue(1);
 
 export function useIosWallArtwork(
     cover: string | undefined, pixels: number, settled: boolean,
-    element?: RefObject<HTMLElement | null>, delay = 0,
+    element?: RefObject<HTMLElement | null>, delay = 0, previewMargin?: number,
 ) {
     const pressure = useWallPressure();
     const [visible, setVisible] = useState(!element);
@@ -18,17 +18,25 @@ export function useIosWallArtwork(
     const upgrade = visible && settled && pressure < 2;
     const detail = useMemo(() => upgrade ? getSizedCoverUrl(cover, 1024) : '', [cover, upgrade]);
     const current = shown.cover === cover ? shown.url : '';
+    // Bravais keeps both halves of the wall laid out beyond the viewport.
+    // Limit artwork independently of hit testing, reflow and camera culling.
+    // An expanded card still needs actual intersection for its detail image.
+    const margin = !settled && !pressure ? previewMargin ?? 0 : 0;
 
     useLayoutEffect(() => {
         const node = element?.current;
         if (!node || !cover) return;
-        const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
+        const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), {
+            // The field clips its children before the viewport margin applies.
+            root: margin ? node.closest('.lattice-field') : null,
+            rootMargin: `${margin}px`,
+        });
         observer.observe(node);
         return () => observer.disconnect();
-    }, [element, cover]);
+    }, [element, cover, margin]);
 
     useLayoutEffect(() => {
-        if (!cover || !preview) {
+        if (!cover || !preview || (previewMargin !== undefined && !visible && !settled)) {
             if (shown.url) show({ cover, url: '' });
             return;
         }
@@ -55,6 +63,6 @@ export function useIosWallArtwork(
             window.clearTimeout(timer);
             unsubscribe?.();
         };
-    }, [cover, current, delay, detail, pressure, preview, shown.url, visible]);
+    }, [cover, current, delay, detail, pressure, preview, previewMargin, settled, shown.url, visible]);
     return current;
 }

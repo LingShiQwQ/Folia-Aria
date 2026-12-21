@@ -7,6 +7,7 @@ const base = 'http://127.0.0.1:5187/';
 try {
     await checkCollection('grid');
     await checkCollection('bravais');
+    await checkCollection('bravais-player');
     await checkCollection('lattice');
     await checkCollection('restore');
     await checkCollection('grid-keys');
@@ -28,9 +29,15 @@ async function checkCollection(suite) {
     await page.route('**/*', route => route.request().url().startsWith(base) ? route.continue() : route.abort());
     await page.addInitScript(suite => {
         localStorage.setItem('library_suite', suite.startsWith('grid') ? 'grid' : 'bravais');
-        localStorage.setItem('playback_entry_view', 'lattice');
+        localStorage.setItem('playback_entry_view', suite === 'bravais-player' ? 'player' : 'lattice');
         window.details = [];
-        if (['restore', 'reject', 'timeout', 'retry'].includes(suite)) window.foliaHost = 'same-app';
+        if (['restore', 'reject', 'timeout', 'retry', 'bravais-player'].includes(suite)) window.foliaHost = 'same-app';
+        if (suite === 'bravais-player') {
+            window.wallMounted = false;
+            new MutationObserver(() => {
+                if (document.querySelector('[data-library-stage="bravais"]')) window.wallMounted = true;
+            }).observe(document, { childList: true, subtree: true });
+        }
         if (suite === 'hot') {
             window.foliaThermalLevel = 2;
             window.dispatchEvent(new CustomEvent('folia:thermal', { detail: window.foliaThermalLevel }));
@@ -42,7 +49,7 @@ async function checkCollection(suite) {
         localStorage.setItem('folia_local_folder_access_checked', 'true');
         localStorage.setItem('last_home_view_tab', 'local');
         localStorage.setItem('open_player_on_launch', 'false');
-        const tracks = Array.from({ length: 240 }, (_, index) => {
+        const tracks = Array.from({ length: suite === 'bravais-player' ? 13 : 240 }, (_, index) => {
             const title = 'Grid ' + String(index).padStart(3, '0');
             const fileName = title + '.wav';
             return {
@@ -155,7 +162,7 @@ async function checkCollection(suite) {
             assert.equal(await page.evaluate(() => window.commands[0].title), 'Grid 004');
             console.log('Enter selected Grid 004 while the arrow-key animation was running');
         } else if (grid) await checkGridPan(page);
-        else await checkBravaisExpansion(page, suite === 'hot');
+        else await checkBravaisExpansion(page, suite);
     }
     assert.deepEqual(errors, []);
     await page.close();
@@ -169,8 +176,27 @@ async function checkRepeatReload(page, hasQueue) {
         else await page.getByText('播放列表为空', { exact: true }).waitFor();
         await page.waitForTimeout(500);
         assert.equal(await page.locator('.lattice-poster, .bravais-tile, [data-testid="player-visual-surface"] canvas').count(), 0);
+        assert.match(await page.locator('[data-ios-recovery-panel]').evaluate(node => getComputedStyle(node).backgroundImage), /gradient/);
+    }
+    if (hasQueue) {
+        const toggle = page.getByTestId('panel-toggle').locator('button');
+        await toggle.tap();
+        await checkQueueBackdrop(page);
+        assert.deepEqual(await page.evaluate(() => window.commands.map(row => row.adoptGeneration)), [1]);
     }
     console.log(`Repeat reloads kept both walls unmounted (queue populated: ${hasQueue})`);
+}
+
+async function checkQueueBackdrop(page) {
+    const canvas = page.getByTestId('player-visual-surface').locator('canvas').first();
+    await canvas.waitFor({ state: 'visible' });
+    const original = await canvas.elementHandle();
+    await page.getByTestId('panel-toggle').locator('button').tap();
+    await page.locator('[data-ponder-panel-tab-button="queue"]').first().tap();
+    await page.locator('[data-ios-queue-row]').first().waitFor();
+    assert.equal(await page.locator('[data-ios-recovery-panel]').count(), 0);
+    assert.ok(await original.evaluate(node => node.isConnected && node.clientWidth > 0 && node.clientHeight > 0));
+    await original.dispose();
 }
 
 async function checkSnapshotFailure(page, fault) {
@@ -210,6 +236,10 @@ async function checkGridPan(page) {
     await page.waitForFunction(() => !document.querySelector('[data-testid="player-visual-surface"] canvas'));
     await page.waitForTimeout(1100);
     assert.equal(await canvas.locator('[data-ios-flip]').count(), 0);
+    const previews = canvas.locator('.folia-grid-card-frame[style*="display: none"] img[src^="folia-cover:"]');
+    assert.ok(await previews.count() > 0);
+    assert.ok(await previews.evaluateAll(images => images.every(img => img.loading === 'eager'
+        && new URL(img.src).searchParams.get('size') === '512')));
     assert.deepEqual(await canvas.locator('.folia-grid-card-frame').first().evaluate(frame => [
         getComputedStyle(frame).perspective, getComputedStyle(frame.firstElementChild).willChange,
         getComputedStyle(frame.firstElementChild).transformStyle,
@@ -235,6 +265,13 @@ async function checkGridPan(page) {
     assert.ok(await canvas.locator('.folia-grid-card-frame:visible').count() > 0);
     assert.deepEqual(await page.evaluate(() => window.coverFetches), []);
     await page.waitForFunction(() => JSON.parse(sessionStorage.getItem('folia.ios.visit.v1'))?.grid?.dragY < -500);
+    await page.evaluate(() => window.dispatchEvent(new Event('folia:memory')));
+    await page.waitForFunction(() => {
+        const images = document.querySelectorAll('[data-grid-canvas] img[src^="folia-cover:"]');
+        // A 430×932 viewport fits at most five columns by seven rows without retained cards.
+        return images.length > 0 && [...images].every(image => image.loading === 'lazy')
+            && document.querySelectorAll('.folia-grid-card-frame').length <= 35;
+    });
     await page.reload();
     await canvas.waitFor();
     await page.waitForFunction(() => {
@@ -248,7 +285,7 @@ async function checkGridPan(page) {
     console.log(`Three grid swipes with 240 tracks peaked at ${peak} mounted cards`);
 }
 
-async function checkBravaisExpansion(page, hot) {
+async function checkBravaisExpansion(page, suite) {
     const origin = await page.evaluate(() => performance.timeOrigin);
     await page.waitForFunction(() => !document.querySelector('[data-bravais-settling]')
         && document.querySelector('.bravais-tile-face[style*="folia-cover:"]'));
@@ -268,7 +305,7 @@ async function checkBravaisExpansion(page, hot) {
     await page.touchscreen.tap(point.x, point.y);
     await page.locator('[data-bravais-expanded] [data-bravais-action="play"]').waitFor();
     await page.waitForFunction(() => !document.querySelector('[data-bravais-reflowing]'));
-    if (hot) {
+    if (suite === 'hot') {
         await page.waitForTimeout(650);
         assert.deepEqual(await page.evaluate(() => window.details), []);
         assert.equal(await page.locator('[data-bravais-expanded]').count(), 1);
@@ -279,6 +316,26 @@ async function checkBravaisExpansion(page, hot) {
     assert.equal(await page.evaluate(() => performance.timeOrigin), origin);
     const resizes = await page.evaluate(() => window.tileResizes);
     assert.ok(resizes > 0 && resizes <= 2, `expanded card laid out ${resizes} times`);
+    if (suite === 'bravais-player') {
+        const collection = await page.evaluate(() => location.hash);
+        await page.locator('[data-bravais-expanded] [data-bravais-action="play"]').tap();
+        await page.waitForFunction(() => location.hash === '#player');
+        assert.equal(await page.locator('.bravais-tile').count(), 0);
+        await checkQueueBackdrop(page);
+        assert.equal(await page.evaluate(() => performance.timeOrigin), origin);
+        assert.equal(await page.evaluate(() => window.commands.length), 1);
+        assert.deepEqual(await page.evaluate(() => window.coverFetches), []);
+        await page.reload();
+        await page.waitForFunction(() => location.hash === '#player' && history.state?.appHistoryIndex === 1);
+        await page.waitForFunction(() => window.commands.length);
+        assert.deepEqual(await page.evaluate(() => window.commands.map(row => row.adoptGeneration)), [1]);
+        assert.equal(await page.evaluate(() => window.wallMounted), false);
+        await page.goBack();
+        await page.waitForFunction(hash => location.hash === hash, collection);
+        await page.locator('[data-bravais-kind="track"]').first().waitFor({ state: 'attached' });
+        console.log('Bravais card entered player, kept the queue backdrop and restored Back without loading a hidden wall');
+        return;
+    }
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('folia:thermal', { detail: 2 })));
     await page.waitForFunction(() => !document.querySelector('.bravais-tile-face[style*="size=1024"]'));
     assert.equal(await page.locator('[data-bravais-expanded]').count(), 1);

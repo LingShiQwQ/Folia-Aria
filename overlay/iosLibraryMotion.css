@@ -4,6 +4,15 @@ html[data-folia-ios] .bravais-root::after {
     content: none;
 }
 
+/* The first automatic queue after repeated reloads avoids canvas allocation.
+   The normal lyric scene takes over as soon as the user leaves this panel. */
+[data-ios-recovery-panel] {
+    background:
+        radial-gradient(ellipse at 18% 24%, color-mix(in srgb, var(--text-accent, #df7585) 32%, transparent), transparent 68%),
+        radial-gradient(ellipse at 88% 76%, color-mix(in srgb, var(--text-secondary, #6573bf) 24%, transparent), transparent 65%),
+        var(--bg-color, #14141a);
+}
+
 html[data-folia-ios] .bravais-tile-face.is-expanded {
     --lattice-poster-elevation: 0 8px 24px var(--lattice-expanded-shadow);
 }
@@ -37,4 +46,9 @@ html[data-folia-ios] [data-grid-canvas] .folia-grid-card-frame:not([data-ios-fli
 html[data-folia-ios] [data-grid-canvas] .theme-polaroid-card {
     transition-property: border-color, background-color;
     box-shadow: 0 3px 8px rgb(0 0 0 / 12%);
+}
+
+/* A warmed image is ready when its card enters the paint buffer. */
+html[data-folia-ios] [data-grid-canvas] img[loading="eager"] {
+    transition: none;
 }

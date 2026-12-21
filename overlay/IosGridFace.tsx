@@ -1,8 +1,17 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, type HTMLAttributes, type MutableRefObject } from 'react';
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, type HTMLAttributes, type MutableRefObject, type ReactElement } from 'react';
 import { motion, type HTMLMotionProps } from 'framer-motion';
 import { playFlyIn } from '../transitions/morphFlyIn';
 
 import type { HexCardFrameStyleCache } from '../shared/hexCardTransform';
+
+// A viewport change only needs to build the incoming cards. Keep the existing
+// motion wrappers and their handlers when the card model has not changed.
+export const IosGridCell = memo(function IosGridCell({ index, renderCard }: {
+    index: number;
+    renderCard: (index: number) => ReactElement | null;
+}) {
+    return renderCard(index);
+});
 
 type FrameProps = HTMLAttributes<HTMLDivElement> & {
     index: number;

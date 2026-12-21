@@ -11,26 +11,37 @@ export function patchWallRecovery(replace) {
     replace(sora, "import * as twgl from 'twgl.js';", "import * as twgl from 'twgl.js';\nimport { wallPressure } from '../../../../services/iosWallPower';");
     replace(sora, '      twgl.resizeCanvasToDisplaySize(canvas);',
         '      twgl.resizeCanvasToDisplaySize(canvas, wallPressure() >= 2 ? 0.65 : 1);');
-    // The player normally keeps Home mounted under it. On a repeat reload
-    // start directly in the queue, before either wall can be constructed.
+    // Restoring the player must not construct a temporary library wall.
     const store = 'src/stores/useAppViewStore.ts';
     replace(store, "import { create } from 'zustand';",
-        "import { create } from 'zustand';\nimport { retryBlocked } from '../services/iosWallRecovery';");
-    replace(store, "    view: 'home',", "    view: retryBlocked ? 'player' : 'home',");
+        "import { create } from 'zustand';\nimport { retryBlocked, startInPlayer } from '../services/iosWallRecovery';");
+    replace(store, "    view: 'home',", "    view: startInPlayer ? 'player' : 'home',");
     replace(store, '    isPanelOpen: false,', '    isPanelOpen: retryBlocked,');
     replace(store, "    panelTab: 'controls',", "    panelTab: retryBlocked ? 'queue' : 'controls',");
     replace('src/App.tsx', "import { useAppViewStore } from './stores/useAppViewStore';",
-        "import { useAppViewStore } from './stores/useAppViewStore';\nimport { retryBlocked } from './services/iosWallRecovery';");
+        `import { useAppViewStore } from './stores/useAppViewStore';
+import { isIosPlatform } from './services/iosRuntime';
+import { retryBlocked } from './services/iosWallRecovery';`);
+    // Release Bravais in the same commit that presents the player. Keep
+    // explicit wall handoffs and cover flights under their own controllers.
     replace('src/App.tsx', "currentView === 'home' || currentView === 'player' || wallHandoff.keepsHome",
-        "currentView === 'home' || (currentView === 'player' && !retryBlocked) || wallHandoff.keepsHome");
+        "currentView === 'home' || (currentView === 'player' && !releaseLibrary) || wallHandoff.keepsHome");
     replace('src/App.tsx', 'const shouldMountVisualizer = shouldMountPlayerVisualizer({',
-        "const shouldMountVisualizer = !(retryBlocked && currentView === 'player' && isPanelOpen) && shouldMountPlayerVisualizer({");
+        `const [protectingQueue, setProtectingQueue] = useState(retryBlocked);
+    const recoveryPanel = protectingQueue && currentView === 'player' && isPanelOpen;
+    useEffect(() => {
+        if (protectingQueue && !recoveryPanel) setProtectingQueue(false);
+    }, [protectingQueue, recoveryPanel]);
+    const releaseLibrary = recoveryPanel || (isIosPlatform() && isWallLibrarySuite(activeLibrarySuiteId));
+    const shouldMountVisualizer = !recoveryPanel && shouldMountPlayerVisualizer({`);
+    replace('src/App.tsx', '                data-testid="player-visual-surface"',
+        '                data-testid="player-visual-surface"\n                data-ios-recovery-panel={recoveryPanel || undefined}');
     const nav = 'src/hooks/useAppNavigation.ts';
-    replace(nav, "import { isIosNativeRuntime, traceIosLifecycle }", `import { armVisit, playbackRestored, recordRoute, recovering, restoredVisit, retryBlocked } from '../services/iosWallRecovery';
+    replace(nav, "import { isIosNativeRuntime, traceIosLifecycle }", `import { armVisit, playbackRestored, recordRoute, recovering, restoredVisit, retryBlocked, startInPlayer } from '../services/iosWallRecovery';
 import { isIosNativeRuntime, traceIosLifecycle }`);
     replace(nav, '        localStorage.setItem(LAST_APP_VIEW_KEY, state.view);',
         '        recordRoute(state);\n        localStorage.setItem(LAST_APP_VIEW_KEY, state.view);');
-    replace(nav, '        const initialView = getStartupView();', `        const initialView = retryBlocked ? 'player' : recovering ? 'home' : getStartupView();`);
+    replace(nav, '        const initialView = getStartupView();', `        const initialView = startInPlayer ? 'player' : recovering ? 'home' : getStartupView();`);
     replace(nav, "if (initialView === 'player' && isStartupLatticeDeferred(startupOptions))",
         "if (!recovering && initialView === 'player' && isStartupLatticeDeferred(startupOptions))");
     replace(nav, '        historyJournal.reset(initialState);\n        restoreHistoryState(initialState);',
@@ -38,7 +49,7 @@ import { isIosNativeRuntime, traceIosLifecycle }`);
         restoreHistoryState(initialState);
         let live = true;
         const stillHere = () => live && getAppHistoryIndex(history.state) === 0 &&
-            history.state?.view === 'home' && !history.state?.collection && !history.state?.search;
+            history.state?.view === initialView && !history.state?.collection && !history.state?.search;
         const fallback = () => {
             if (!stillHere()) return;
             pushNavigationState({ view: 'player', hash: '#player', replace: true });
@@ -61,10 +72,18 @@ import { isIosNativeRuntime, traceIosLifecycle }`);
                     return;
                 }
                 traceIosLifecycle(\`app:recovery view=\${visit.view} collection=\${Boolean(collection)}\`);
+                // Rebuild Back without rendering Home or its covers on the way.
+                const context = collection ? { origin: 'home' as const, stack: [collection] } : null;
+                const homeHash = collection ? collectionHashPath(collection) : '#home';
+                if (visit.view === 'player') {
+                    const back = buildHistoryState('home', null, context);
+                    history.replaceState(back, '', homeHash);
+                    historyJournal.reset(back);
+                }
                 pushNavigationState({
                     view: visit.view, replace: visit.view === 'home' && !collection,
-                    hash: collection ? collectionHashPath(collection) : '#' + visit.view,
-                    collection: collection ? { origin: 'home', stack: [collection] } : null,
+                    hash: visit.view === 'home' ? homeHash : '#' + visit.view,
+                    collection: context,
                 });
             }).catch(fallback);
         }`);
@@ -82,8 +101,8 @@ import { refreshIosRestoreSnapshot }`);
         '                    if (!running) return;\n                    lastSong = { ...running, iosQueueItemId: native.queueItemId };');
 
     const grid = 'src/library/suites/grid/collection/GridView.tsx';
-    replace(grid, "import { IosGridFace, IosGridFrame }", `import { rememberGrid, restoredGrid, rememberPanel, panelOpen } from '../../../../services/iosWallRecovery';
-import { IosGridFace, IosGridFrame }`);
+    replace(grid, "import { IosGridCell, IosGridFace, IosGridFrame }", `import { rememberGrid, restoredGrid, rememberPanel, panelOpen } from '../../../../services/iosWallRecovery';
+import { IosGridCell, IosGridFace, IosGridFrame }`);
     replace(grid, 'resolveGridRestoreTarget(readStoredGridViewState(navigationStorageKey),',
         'resolveGridRestoreTarget(restoredGrid(collection?.id) ?? readStoredGridViewState(navigationStorageKey),');
     replace(grid, '        sessionStorage.setItem(navigationStorageKey, JSON.stringify(state));',
@@ -134,8 +153,8 @@ import { IosGridFace, IosGridFrame }`);
 
     const base = 'src/library/suites/bravais/';
     const stage = base + 'BravaisStage.tsx';
-    replace(stage, 'import { isIosNativeRuntime, traceIosBravaisClick, traceIosLifecycle }',
-        "import { saveCamera, takeCamera, rememberPanel, panelOpen } from '../../../services/iosWallRecovery';\nimport { isIosNativeRuntime, traceIosBravaisClick, traceIosLifecycle }");
+    replace(stage, 'import { isIosNativeRuntime, traceIosLifecycle }',
+        "import { saveCamera, takeCamera, rememberPanel, panelOpen } from '../../../services/iosWallRecovery';\nimport { isIosNativeRuntime, traceIosLifecycle }");
     replace(stage, '    const showIosSongList = isIosNativeRuntime() && owned && display?.layer.key === iosSongListKey && display.layer.entries?.hasPanel;',
         `    const restoreLayer = useRef<string | null>(null);
     const showIosSongList = isIosNativeRuntime() && owned && Boolean(display?.layer.entries?.hasPanel);
