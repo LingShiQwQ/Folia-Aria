@@ -47,3 +47,8 @@ html[data-folia-ios] [data-grid-canvas] .theme-polaroid-card {
     transition-property: border-color, background-color;
     box-shadow: 0 3px 8px rgb(0 0 0 / 12%);
 }
+
+/* A warmed image is ready when its card enters the paint buffer. */
+html[data-folia-ios] [data-grid-canvas] img[loading="eager"] {
+    transition: none;
+}

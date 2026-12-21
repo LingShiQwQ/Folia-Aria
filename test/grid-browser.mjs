@@ -256,6 +256,10 @@ async function checkGridPan(page) {
     await page.waitForFunction(() => !document.querySelector('[data-testid="player-visual-surface"] canvas'));
     await page.waitForTimeout(1100);
     assert.equal(await canvas.locator('[data-ios-flip]').count(), 0);
+    const previews = canvas.locator('.folia-grid-card-frame[style*="display: none"] img[src^="folia-cover:"]');
+    assert.ok(await previews.count() > 0);
+    assert.ok(await previews.evaluateAll(images => images.every(img => img.loading === 'eager'
+        && new URL(img.src).searchParams.get('size') === '512')));
     assert.deepEqual(await canvas.locator('.folia-grid-card-frame').first().evaluate(frame => [
         getComputedStyle(frame).perspective, getComputedStyle(frame.firstElementChild).willChange,
         getComputedStyle(frame.firstElementChild).transformStyle,
@@ -281,6 +285,13 @@ async function checkGridPan(page) {
     assert.ok(await canvas.locator('.folia-grid-card-frame:visible').count() > 0);
     assert.deepEqual(await page.evaluate(() => window.coverFetches), []);
     await page.waitForFunction(() => JSON.parse(sessionStorage.getItem('folia.ios.visit.v1'))?.grid?.dragY < -500);
+    await page.evaluate(() => window.dispatchEvent(new Event('folia:memory')));
+    await page.waitForFunction(() => {
+        const images = document.querySelectorAll('[data-grid-canvas] img[src^="folia-cover:"]');
+        // A 430×932 viewport fits at most five columns by seven rows without retained cards.
+        return images.length > 0 && [...images].every(image => image.loading === 'lazy')
+            && document.querySelectorAll('.folia-grid-card-frame').length <= 35;
+    });
     await page.reload();
     await canvas.waitFor();
     await page.waitForFunction(() => {

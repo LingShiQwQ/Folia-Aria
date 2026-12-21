@@ -102,11 +102,12 @@ import { useLibraryPlayerOcclusionReporter } from './useLibraryPlayerOcclusionRe
     const shared = 'src/library/suites/grid/shared/';
     const viewport = shared + 'useFoliaHexViewport.ts';
     replace(viewport, 'import { startTransition, useCallback, useEffect,',
-        "import { gridWindow } from './iosGridWindow';\nimport { startTransition, useCallback, useLayoutEffect,");
+        "import { gridWindow, retainGridCards } from './iosGridWindow';\nimport { startTransition, useCallback, useLayoutEffect,");
     replace(viewport, '    coords?: HexGridCoord[];', `    coords?: HexGridCoord[];
     cardWindow?: Parameters<typeof gridWindow>[3];
+    keepNearby?: boolean;
     items?: readonly unknown[];`);
-    replace(viewport, '    coords: customCoords,', '    coords: customCoords, cardWindow, items,');
+    replace(viewport, '    coords: customCoords,', '    coords: customCoords, cardWindow, keepNearby, items,');
     block(viewport, '    useEffect(() => {', '        const fallbackIndex = fallbackIndexRef', `    const requested = useRef<number[]>([]);
     const anchor = useRef<ReturnType<typeof gridWindow>>(null);
     useLayoutEffect(() => {
@@ -132,26 +133,48 @@ import { useLibraryPlayerOcclusionReporter } from './useLibraryPlayerOcclusionRe
         lastVisibleCoordsRef.current = coords;
         const nearby = resolveVisibleHexIndexes(centerCube, window?.ring ?? renderRing, coordByKey,
             coords, x, y, window?.radius ?? renderRadius);
-        const nextIndexes = window ? nearby.filter(index =>
+        const required = window ? nearby.filter(index =>
             Math.abs(coords[index].baseX - x) <= window.width &&
             Math.abs(coords[index].baseY - y) <= window.height) : nearby;
+        const nextIndexes = window && keepNearby && !reset
+            ? retainGridCards(required, renderedIndexesRef.current, coords, window, spacingX, spacingY)
+            : required;
 `);
     replace(viewport, 'areIndexListsEqual(renderedIndexesRef.current,', 'areIndexListsEqual(requested.current,');
     replace(viewport, '        renderedIndexesRef.current = nextIndexes;', '        requested.current = nextIndexes;');
-    replace(viewport, '}, [coordByKey, coords, fallbackIndexRef,', '}, [items, cardWindow, coordByKey, coords, fallbackIndexRef,');
+    replace(viewport, '}, [coordByKey, coords, fallbackIndexRef,', '}, [items, cardWindow, keepNearby, coordByKey, coords, fallbackIndexRef,');
     // Keep the original synchronous ref contract on the other hex surfaces.
     replace(viewport, '        renderedIndexesRef,\n        updateRenderedIndexesForViewport,',
         '        renderedIndexesRef: cardWindow ? renderedIndexesRef : requested,\n        updateRenderedIndexesForViewport,');
-    replace(grid, '        fallbackIndexRef: focusedIndexRef,', '        fallbackIndexRef: focusedIndexRef,\n        cardWindow: cardFrameOptions, items: gridItems,');
+    replace(grid, '    const {\n        coords: baseCoords,', `    const pressure = useWallPressure();
+    const keepNearby = isIosNativeRuntime() && pressure < 2;
+    const {
+        coords: baseCoords,`);
+    replace(grid, '        fallbackIndexRef: focusedIndexRef,', '        fallbackIndexRef: focusedIndexRef,\n        cardWindow: cardFrameOptions, items: gridItems, keepNearby,');
     replace(grid, "import { playFlyIn } from '../transitions/morphFlyIn';",
-        "import { IosGridFace, IosGridFrame } from './IosGridFace';\nimport { useIosGridMotion, useIosGridPaint } from './useIosGridMotion';");
+        `import { IosGridCell, IosGridFace, IosGridFrame } from './IosGridFace';
+import { useWallPressure } from '../../../../services/iosWallPower';
+import { useIosGridMotion, useIosGridPaint } from './useIosGridMotion';`);
     block(grid, '    // Refs for direct DOM manipulation', '    // Cleanup deferred focus state commits', '');
-    replace(grid, '    const memoizedCards = useMemo(() => {', `    const cardWrapperRefs = useRef<(HTMLDivElement | null)[]>([]);
+    replace(grid, '    const memoizedCards = useMemo(() => {\n        return renderedIndexes.map((idx) => {', `    const cardWrapperRefs = useRef<(HTMLDivElement | null)[]>([]);
     const cardFrameStyleCachesRef = useRef<(HexCardFrameStyleCache | undefined)[]>([]);
-    const memoizedCards = useMemo(() => {`);
+    const renderCard = useCallback((idx: number) => {`);
+    replace(grid, '        });\n    }, [\n        renderedIndexes,\n        gridItems,', `    }, [
+        keepNearby,
+        showTrackSource,
+        sourcesVersion,
+        centerOnIndex,
+        gridItems,`);
+    replace(grid, '        morphHeroIndex,\n        entranceKind,\n    ]);', `        morphHeroIndex,
+        entranceKind,
+    ]);
+    const memoizedCards = useMemo(() => renderedIndexes.map(index => {
+        const item = gridItems[index];
+        return item ? <IosGridCell key={\`\${mode}-\${item.id}\`} index={index} renderCard={renderCard} /> : null;
+    }), [gridItems, mode, renderedIndexes, renderCard]);`);
     block(grid, '    createHexCardFrameStyleCache,', '\n', '');
     block(grid, '                <div\n                    key={`${mode}-${item.id}`}', '                    <motion.div\n                        // The fly-in',
-        '                <IosGridFrame key={`${mode}-${item.id}`} index={idx} nodes={cardWrapperRefs} caches={cardFrameStyleCachesRef}\n                    {...{ [GRID_CARD_ITEM_ID_ATTR]: String(item.id) }}>\n');
+        '                <IosGridFrame index={idx} nodes={cardWrapperRefs} caches={cardFrameStyleCachesRef}\n                    {...{ [GRID_CARD_ITEM_ID_ATTR]: String(item.id) }}>\n');
     const fly = 'src/library/suites/grid/transitions/morphFlyIn.ts';
     replace(fly, 'flyIn: CollectionMorphFlyIn): void => {', 'flyIn: CollectionMorphFlyIn): Animation | undefined => {');
     replace(fly, '    card.animate(keyframes, timing);', '    return card.animate(keyframes, timing);');
@@ -212,6 +235,10 @@ import { useLibraryPlayerOcclusionReporter } from './useLibraryPlayerOcclusionRe
             commitFocusedIndex(index);
             updateRenderedIndexesForViewport(targetX, targetY, true);
             dragX.set(targetX);`);
+    replace(grid, '    const centerOnIndex = (index: number, snap = true) => {',
+        '    const centerOnIndex = useCallback((index: number, snap = true) => {');
+    replace(grid, '            dragY.set(targetY);\n        }\n    };',
+        '            dragY.set(targetY);\n        }\n    }, [baseCoords, dragX, dragY, commitFocusedIndex, updateRenderedIndexesForViewport]);');
     block(grid, '                        onDragStart={() => {', '                        style={{ x: dragX, y: dragY,',
         '                        onDragStart={gridMotion.begin}\n                        onDragEnd={gridMotion.release}\n');
     block(grid, '    // Cleanup deferred focus state commits on unmount', '                const dx = dragX.get();',
@@ -234,11 +261,26 @@ import { useLibraryPlayerOcclusionReporter } from './useLibraryPlayerOcclusionRe
         '    // Setup arrow keyboard navigation',
         '                focusedIndexRef.current = closestIdx;\n    }\n    useIosGridPaint(dragX, dragY, movingRef, paintCards, memoizedCards);\n\n');
     const parts = shared + 'polaroidCardParts.tsx';
+    // Let the mounted image itself warm the native thumbnail. Lazy images
+    // under display:none don't start loading until the paint buffer opens.
+    const polaroid = shared + 'PolaroidCard.tsx';
+    replace(grid, '                                fullBleedCover={fullBleedCover}',
+        `                                fullBleedCover={fullBleedCover}
+                                eagerCover={keepNearby && Boolean(item.coverUrl?.startsWith('folia-cover://asset/'))}`);
+    replace(polaroid, '    fullBleedCover?: boolean;', '    fullBleedCover?: boolean;\n    eagerCover?: boolean;');
+    replace(polaroid, '        fullBleedCover = false,', '        fullBleedCover = false,\n        eagerCover,');
+    replace(polaroid, '            prev.fullBleedCover === next.fullBleedCover &&',
+        '            prev.fullBleedCover === next.fullBleedCover &&\n            prev.eagerCover === next.eagerCover &&');
+    replace(polaroid, '<PolaroidCardCover item={item}', '<PolaroidCardCover eager={eagerCover} item={item}', 2);
+    replace(parts, '    spinnerSize?: number;\n}> = ({ item, isUnavailable, spinnerSize = 48 })',
+        '    spinnerSize?: number;\n    eager?: boolean;\n}> = ({ item, isUnavailable, eager, spinnerSize = 48 })');
+    replace(parts, '                loading="lazy"', `                loading={eager ? 'eager' : 'lazy'}`);
     replace(parts, '                src={getSizedCoverUrl(item.coverUrl, 512)}',
         '                key={item.coverUrl}\n                src={getSizedCoverUrl(item.coverUrl, 512)}');
     replace(parts, '                    if (el && el.complete) {', '                    if (el && el.complete && el.naturalWidth) {');
-    replace(parts, '                        setTimeout(() => {\n                            placeholder.style.display = \'none\';\n                        }, 350);',
-        "                        placeholder.style.display = 'none';");
+    replace(parts, '                        setTimeout(() => {',
+        `                        if (eager) placeholder.style.display = 'none';
+                        else setTimeout(() => {`);
     replace(parts, '            <div className="absolute inset-0 bg-zinc-300/40 dark:bg-zinc-700/40 transition-opacity duration-350',
         '            <div key={item.coverUrl + "-placeholder"} className="absolute inset-0 bg-zinc-300/40 dark:bg-zinc-700/40 transition-opacity duration-350');
 }
