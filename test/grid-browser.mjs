@@ -22,7 +22,8 @@ try {
 
 async function checkCollection(suite) {
     const page = await browser.newPage({
-        locale: 'zh-CN', viewport: { width: 430, height: 932 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true,
+        locale: 'zh-CN', viewport: { width: 430, height: 932 }, deviceScaleFactor: 3,
+        isMobile: suite !== 'grid-keys', hasTouch: suite !== 'grid-keys',
     });
     const errors = [];
     page.setDefaultTimeout(12000);
@@ -175,6 +176,8 @@ async function checkCollection(suite) {
         if (suite === 'grid-keys') {
             await page.locator('[data-grid-canvas] .folia-grid-card-frame').first().waitFor({ state: 'attached' });
             await page.waitForTimeout(1300);
+            assert.ok(await page.locator('[data-grid-canvas] [data-grid-card-quick="collect"]').count() > 1,
+                'Pointer users can still hover an unfocused card');
             await page.keyboard.press('ArrowDown');
             await page.waitForTimeout(300);
             await page.keyboard.press('Enter');
@@ -256,6 +259,15 @@ async function checkGridPan(page) {
     await page.waitForFunction(() => !document.querySelector('[data-testid="player-visual-surface"] canvas'));
     await page.waitForTimeout(1100);
     assert.equal(await canvas.locator('[data-ios-flip]').count(), 0);
+    const quick = canvas.locator('[data-grid-card-quick="collect"]');
+    assert.equal(await quick.count(), 1);
+    const focusedId = () => quick.evaluate(button =>
+        button.closest('.folia-grid-card-frame').getAttribute('data-folia-grid-item-id'));
+    const initialId = await focusedId();
+    assert.ok(initialId);
+    const shadow = () => canvas.locator('.theme-polaroid-card:visible').first()
+        .evaluate(card => getComputedStyle(card).boxShadow);
+    const restingShadow = await shadow();
     const previews = canvas.locator('.folia-grid-card-frame[style*="display: none"] img[src^="folia-cover:"]');
     assert.ok(await previews.count() > 0);
     assert.ok(await previews.evaluateAll(images => images.every(img => img.loading === 'eager'
@@ -266,7 +278,15 @@ async function checkGridPan(page) {
     ]), ['none', 'auto', 'flat']);
     await canvas.evaluate(el => {
         window.gridPeak = el.childElementCount;
+        window.gridBatches = 0;
+        window.gridMeasures = 0;
+        const measure = el.getBoundingClientRect;
+        el.getBoundingClientRect = function () {
+            window.gridMeasures++;
+            return measure.call(this);
+        };
         new MutationObserver(() => {
+            window.gridBatches++;
             window.gridPeak = Math.max(window.gridPeak, el.childElementCount);
         }).observe(el, { childList: true });
     });
@@ -277,14 +297,27 @@ async function checkGridPan(page) {
     for (let swipe = 0; swipe < 3; swipe++) {
         await touch('touchStart', 720);
         for (let y = 690; y >= 150; y -= 30) await touch('touchMove', y);
+        if (swipe === 0) {
+            assert.equal(await page.locator('[data-ios-grid-moving] [data-grid-canvas]').count(), 1);
+            assert.notEqual(await shadow(), restingShadow);
+        }
         await touch('touchEnd');
     }
-    const peak = await page.evaluate(() => window.gridPeak);
+    const [peak, batches, measures] = await page.evaluate(() =>
+        [window.gridPeak, window.gridBatches, window.gridMeasures]);
     assert.ok(peak <= 40, `430×932 grid mounted ${peak} cards during pan`);
+    assert.ok(batches > 1);
+    assert.ok(measures < batches, `Canvas measured ${measures} times for ${batches} card updates`);
     assert.ok(await canvas.evaluate(el => new DOMMatrix(getComputedStyle(el).transform).m42 < -500));
     assert.ok(await canvas.locator('.folia-grid-card-frame:visible').count() > 0);
     assert.deepEqual(await page.evaluate(() => window.coverFetches), []);
     await page.waitForFunction(() => JSON.parse(sessionStorage.getItem('folia.ios.visit.v1'))?.grid?.dragY < -500);
+    const savedId = await page.evaluate(() =>
+        JSON.parse(sessionStorage.getItem('folia.ios.visit.v1')).grid.focusedEntryKey);
+    assert.notEqual(savedId, initialId);
+    assert.equal(await focusedId(), savedId);
+    assert.equal(await page.locator('[data-ios-grid-moving]').count(), 0);
+    assert.equal(await shadow(), restingShadow);
     await page.evaluate(() => window.dispatchEvent(new Event('folia:memory')));
     await page.waitForFunction(() => {
         const images = document.querySelectorAll('[data-grid-canvas] img[src^="folia-cover:"]');
@@ -299,10 +332,13 @@ async function checkGridPan(page) {
         return node && new DOMMatrix(getComputedStyle(node).transform).m42 < -350;
     });
     assert.equal(await page.getByTestId('side-panel-list').count(), 0);
+    await page.keyboard.press('Tab');
+    await page.waitForFunction(() =>
+        document.querySelectorAll('[data-grid-canvas] [data-grid-card-quick="collect"]').length > 1);
     await page.evaluate(() => history.back());
     await canvas.waitFor({ state: 'detached' });
     await page.locator('[data-testid="player-visual-surface"] canvas').first().waitFor({ state: 'attached' });
-    console.log(`Three grid swipes with 240 tracks peaked at ${peak} mounted cards`);
+    console.log(`Three grid swipes with 240 tracks peaked at ${peak} cards, ${measures} canvas reads for ${batches} updates`);
 }
 
 async function checkBravaisExpansion(page, suite) {

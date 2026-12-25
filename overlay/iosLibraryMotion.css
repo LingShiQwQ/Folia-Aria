@@ -48,6 +48,16 @@ html[data-folia-ios] [data-grid-canvas] .theme-polaroid-card {
     box-shadow: 0 3px 8px rgb(0 0 0 / 12%);
 }
 
+/* Avoid rasterizing two blurred shadows per moving card. Restore the
+   resting appearance once both axes have settled, including inertia. */
+html[data-folia-ios] [data-ios-grid-moving] [data-grid-canvas] .theme-polaroid-card {
+    box-shadow: 0 2px 0 rgb(0 0 0 / 10%);
+}
+
+html[data-folia-ios] [data-ios-grid-moving] [data-grid-canvas] .theme-polaroid-card .shadow-inner {
+    box-shadow: none;
+}
+
 /* A warmed image is ready when its card enters the paint buffer. */
 html[data-folia-ios] [data-grid-canvas] img[loading="eager"] {
     transition: none;

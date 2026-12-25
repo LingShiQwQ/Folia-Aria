@@ -88,6 +88,12 @@ import { useLibraryPlayerOcclusionReporter } from './useLibraryPlayerOcclusionRe
 
     const matchingSongAssignment = matchingSongId`);
 
+    // The > * following :has() can invalidate the whole document on every
+    // card insertion. The direct child selector already requires that slider.
+    replace('src/components/modal/settings/kit/kit.css',
+        '.st-row > div[inert]:has(> .st-slider-stacked) > .st-slider-stacked > *',
+        '.st-row > div[inert] > .st-slider-stacked > *');
+
     // Nearby images are already requested by <img>. fetch() on a custom
     // WKURLSchemeHandler competes with those images on the single ImageIO queue.
     replace('src/hooks/useLocalCoverPreloader.ts', '  renderedIndexes: number[],\n): void => {',
@@ -96,13 +102,14 @@ import { useLibraryPlayerOcclusionReporter } from './useLibraryPlayerOcclusionRe
         '    if (!enabled) return [];\n    const indexes = new Set<number>();');
     replace('src/hooks/useLocalCoverPreloader.ts', '[coverCount, getCoverUrl, renderedIndexes]',
         '[enabled, coverCount, getCoverUrl, renderedIndexes]');
-    replace(grid, 'useLocalCoverPreloader(gridItems.length, getItemCoverUrl, renderedIndexes);',
-        'useLocalCoverPreloader(gridItems.length, getItemCoverUrl, renderedIndexes, !isIosNativeRuntime());');
+    replace(grid, "import { useLocalCoverPreloader } from '../../../../hooks/useLocalCoverPreloader';",
+        "import { useMediaQuery } from '../../../../hooks/useMediaQuery';");
+    block(grid, '    // 封面按需取：预加载只需要', '    const dragBounds = useMemo(', '');
 
     const shared = 'src/library/suites/grid/shared/';
     const viewport = shared + 'useFoliaHexViewport.ts';
     replace(viewport, 'import { startTransition, useCallback, useEffect,',
-        "import { gridWindow, retainGridCards } from './iosGridWindow';\nimport { startTransition, useCallback, useLayoutEffect,");
+        "import { gridWindow, retainGridCards } from './iosGridWindow';\nimport { startTransition, useCallback,");
     replace(viewport, '    coords?: HexGridCoord[];', `    coords?: HexGridCoord[];
     cardWindow?: Parameters<typeof gridWindow>[3];
     keepNearby?: boolean;
@@ -110,15 +117,27 @@ import { useLibraryPlayerOcclusionReporter } from './useLibraryPlayerOcclusionRe
     replace(viewport, '    coords: customCoords,', '    coords: customCoords, cardWindow, keepNearby, items,');
     block(viewport, '    useEffect(() => {', '        const fallbackIndex = fallbackIndexRef', `    const requested = useRef<number[]>([]);
     const anchor = useRef<ReturnType<typeof gridWindow>>(null);
-    useLayoutEffect(() => {
-        renderedIndexesRef.current = renderedIndexes;
-    }, [renderedIndexes]);
+    // The collection's list owns its React state below the draggable canvas.
+    // Replay the latest request if it arrived before mount or while loading.
+    const list = useRef<((indexes: number[]) => void) | null>(null);
+    const subscribeGrid = useCallback((update: (indexes: number[]) => void) => {
+        list.current = update;
+        update(requested.current);
+        return () => {
+            list.current = null;
+            renderedIndexesRef.current = [];
+        };
+    }, []);
 
     const updateRenderedIndexesForViewport = useCallback((dx: number, dy: number, force = false) => {
+        const publish = cardWindow ? list.current : setRenderedIndexes;
         if (!coords.length) {
             anchor.current = null;
             lastVisibleCoordsRef.current = null;
-            if (requested.current.length) setRenderedIndexes(requested.current = []);
+            if (requested.current.length) {
+                requested.current = [];
+                publish?.(requested.current);
+            }
             return;
         }
         const reset = force || coords !== lastVisibleCoordsRef.current;
@@ -142,17 +161,21 @@ import { useLibraryPlayerOcclusionReporter } from './useLibraryPlayerOcclusionRe
 `);
     replace(viewport, 'areIndexListsEqual(renderedIndexesRef.current,', 'areIndexListsEqual(requested.current,');
     replace(viewport, '        renderedIndexesRef.current = nextIndexes;', '        requested.current = nextIndexes;');
+    replace(viewport, '            setRenderedIndexes(nextIndexes);', '            publish?.(nextIndexes);');
     replace(viewport, '}, [coordByKey, coords, fallbackIndexRef,', '}, [items, cardWindow, keepNearby, coordByKey, coords, fallbackIndexRef,');
     // Keep the original synchronous ref contract on the other hex surfaces.
     replace(viewport, '        renderedIndexesRef,\n        updateRenderedIndexesForViewport,',
-        '        renderedIndexesRef: cardWindow ? renderedIndexesRef : requested,\n        updateRenderedIndexesForViewport,');
+        '        subscribeGrid,\n        renderedIndexesRef: cardWindow ? renderedIndexesRef : requested,\n        updateRenderedIndexesForViewport,');
     replace(grid, '    const {\n        coords: baseCoords,', `    const pressure = useWallPressure();
     const keepNearby = isIosNativeRuntime() && pressure < 2;
+    const [tabNavigation, setTabNavigation] = useState(false);
+    const touchOnly = useMediaQuery('(pointer: coarse) and (any-hover: none)') && !tabNavigation;
     const {
         coords: baseCoords,`);
+    replace(grid, '        renderedIndexes,\n        renderedIndexesRef,', '        subscribeGrid,\n        renderedIndexesRef,');
     replace(grid, '        fallbackIndexRef: focusedIndexRef,', '        fallbackIndexRef: focusedIndexRef,\n        cardWindow: cardFrameOptions, items: gridItems, keepNearby,');
     replace(grid, "import { playFlyIn } from '../transitions/morphFlyIn';",
-        `import { IosGridCell, IosGridFace, IosGridFrame } from './IosGridFace';
+        `import { IosGridCards, IosGridFace, IosGridFrame } from './IosGridFace';
 import { useWallPressure } from '../../../../services/iosWallPower';
 import { useIosGridMotion, useIosGridPaint } from './useIosGridMotion';`);
     block(grid, '    // Refs for direct DOM manipulation', '    // Cleanup deferred focus state commits', '');
@@ -161,17 +184,30 @@ import { useIosGridMotion, useIosGridPaint } from './useIosGridMotion';`);
     const renderCard = useCallback((idx: number) => {`);
     replace(grid, '        });\n    }, [\n        renderedIndexes,\n        gridItems,', `    }, [
         keepNearby,
+        touchOnly,
         showTrackSource,
         sourcesVersion,
         centerOnIndex,
         gridItems,`);
-    replace(grid, '        morphHeroIndex,\n        entranceKind,\n    ]);', `        morphHeroIndex,
-        entranceKind,
-    ]);
-    const memoizedCards = useMemo(() => renderedIndexes.map(index => {
-        const item = gridItems[index];
-        return item ? <IosGridCell key={\`\${mode}-\${item.id}\`} index={index} renderCard={renderCard} /> : null;
-    }), [gridItems, mode, renderedIndexes, renderCard]);`);
+    replace(grid, '                        {memoizedCards}', `                        <IosGridCards subscribe={subscribeGrid} items={gridItems} mode={mode}
+                            renderCard={renderCard} onCommit={indexes => {
+                                renderedIndexesRef.current = indexes;
+                                paintCards(movingRef.current);
+                                if (standIn) updateStandIn();
+                            }} />`);
+    replace(grid, '    useLayoutEffect(() => {\n        const standInCard = standInCardRef.current;',
+        '    function updateStandIn() {\n        const standInCard = standInCardRef.current;');
+    replace(grid, 'gridItems.length === 0 || renderedIndexes.length > 0',
+        'gridItems.length === 0 || renderedIndexesRef.current.length > 0');
+    replace(grid, '        if (!morphPlan) standInHandoverRef.current?.land();\n    });',
+        '        if (!morphPlan) standInHandoverRef.current?.land();\n    }\n    useLayoutEffect(updateStandIn);');
+    // Touch shows these actions on the focused card only. Retain hover
+    // controls for a connected mouse or trackpad, including on an iPad.
+    replace(grid, '            const isRemovingTrack = removingTrackKeys.has(trackKey);',
+        `            const isRemovingTrack = removingTrackKeys.has(trackKey);
+            const quickActions = !touchOnly || idx === focusedIndex;`);
+    replace(grid, "onCollect={mode === 'tracks' && onCollectTrack", "onCollect={quickActions && mode === 'tracks' && onCollectTrack");
+    replace(grid, "onSaveToPlaylist={mode === 'tracks' && saveToPlaylist", "onSaveToPlaylist={quickActions && mode === 'tracks' && saveToPlaylist");
     block(grid, '    createHexCardFrameStyleCache,', '\n', '');
     block(grid, '                <div\n                    key={`${mode}-${item.id}`}', '                    <motion.div\n                        // The fly-in',
         '                <IosGridFrame index={idx} nodes={cardWrapperRefs} caches={cardFrameStyleCachesRef}\n                    {...{ [GRID_CARD_ITEM_ID_ATTR]: String(item.id) }}>\n');
@@ -199,13 +235,14 @@ import { useIosGridMotion, useIosGridPaint } from './useIosGridMotion';`);
         '                    keyboardTarget.current = null;\n                    gridMotion.press();\n                    dragControls.start(event);');
     replace(grid, '    const pendingFocusCommitTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);',
         '    const movingRef = useRef(false);');
-    replace(grid, 'isDraggingRef.current || pendingFocusCommitTimeoutRef.current', 'movingRef.current');
+    replace(grid, 'if (isDraggingRef.current || pendingFocusCommitTimeoutRef.current) return;',
+        'if (movingRef.current) return;');
     replace(grid, 'holdBackground: () => isDraggingRef.current', 'holdBackground: () => movingRef.current');
     replace(grid, '&& !isDraggingRef.current && !dragX.isAnimating()', '&& !movingRef.current && !dragX.isAnimating()');
     block(grid, '        if (pendingFocusCommitTimeoutRef.current) {\n            clearTimeout(pendingFocusCommitTimeoutRef.current);\n            pendingFocusCommitTimeoutRef.current = null;',
         '        const safeIndex =', '');
     block(grid, '    const scheduleFocusedIndexCommit =', '    // Keep the focused card', `    const keyboardTarget = useRef<{ index: number; id: string } | null>(null);
-    const gridMotion = useIosGridMotion(dragX, dragY, isDraggingRef, movingRef, () => {
+    const gridMotion = useIosGridMotion(dragX, dragY, isDraggingRef, movingRef, containerRef, () => {
         keyboardTarget.current = null;
         paintCards(false);
         commitFocusedIndex();
@@ -221,6 +258,8 @@ import { useIosGridMotion, useIosGridPaint } from './useIosGridMotion';`);
     // Arrow keys and Enter share the intended destination while a spring is
     // moving. Keep React focus and persistence on the normal settle path.
     replace(grid, '        const handleKeyDown = (e: KeyboardEvent) => {', `        const handleKeyDown = (e: KeyboardEvent) => {
+            // An external keyboard can be present without a hovering pointer.
+            if (e.key === 'Tab') setTabNavigation(true);
             const targetCard = keyboardTarget.current;
             const focusedIndex = targetCard && gridItems[targetCard.index] && String(gridItems[targetCard.index].id) === targetCard.id
                 ? targetCard.index : focusedIndexRef.current;
@@ -259,7 +298,7 @@ import { useIosGridMotion, useIosGridPaint } from './useIosGridMotion';`);
     replace(grid, 'applyHexCardFrameStyles(el, frame, cache);', 'applyHexCardFrameStyles(el, frame, cache, moving);');
     block(grid, '                focusedIndexRef.current = closestIdx;\n            });',
         '    // Setup arrow keyboard navigation',
-        '                focusedIndexRef.current = closestIdx;\n    }\n    useIosGridPaint(dragX, dragY, movingRef, paintCards, memoizedCards);\n\n');
+        '                focusedIndexRef.current = closestIdx;\n    }\n    useIosGridPaint(dragX, dragY, paintCards);\n\n');
     const parts = shared + 'polaroidCardParts.tsx';
     // Let the mounted image itself warm the native thumbnail. Lazy images
     // under display:none don't start loading until the paint buffer opens.

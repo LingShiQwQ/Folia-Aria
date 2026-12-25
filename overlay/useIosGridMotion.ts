@@ -1,9 +1,9 @@
-import { useLayoutEffect, useMemo, useRef, type MutableRefObject } from 'react';
+import { useLayoutEffect, useMemo, useRef, type MutableRefObject, type RefObject } from 'react';
 import { cancelFrame, frame, type MotionValue } from 'framer-motion';
 
 export function useIosGridMotion(
     x: MotionValue<number>, y: MotionValue<number>, dragging: MutableRefObject<boolean>,
-    moving: MutableRefObject<boolean>, commit: () => void,
+    moving: MutableRefObject<boolean>, container: RefObject<HTMLDivElement | null>, commit: () => void,
 ) {
     const latest = useRef(commit);
     useLayoutEffect(() => { latest.current = commit; });
@@ -19,6 +19,7 @@ export function useIosGridMotion(
                 return;
             }
             moving.current = false;
+            container.current?.removeAttribute('data-ios-grid-moving');
             latest.current();
         };
         function schedule() {
@@ -27,6 +28,7 @@ export function useIosGridMotion(
         }
         const start = () => {
             if (moving.current && (x.isAnimating() || y.isAnimating())) return;
+            if (!moving.current) container.current?.setAttribute('data-ios-grid-moving', '');
             moving.current = true;
             schedule();
         };
@@ -66,24 +68,23 @@ export function useIosGridMotion(
                     window.removeEventListener('pointercancel', release);
                     window.removeEventListener('blur', release);
                     unsubscribe.forEach(fn => fn());
+                    container.current?.removeAttribute('data-ios-grid-moving');
                     moving.current = dragging.current = false;
                 };
             },
         };
-    }, [x, y, dragging, moving]);
+    }, [x, y, dragging, moving, container]);
     useLayoutEffect(control.attach, [control]);
     return control;
 }
 
-// Repaint the committed nodes with the latest camera before the first paint.
-// The pending React transition may already be targeting a different window.
+// The card list paints new nodes on commit. This subscription only handles
+// camera changes, including inertia while a transition is still pending.
 export function useIosGridPaint(
-    x: MotionValue<number>, y: MotionValue<number>, moving: MutableRefObject<boolean>,
-    paint: (moving: boolean) => void, cards: unknown,
+    x: MotionValue<number>, y: MotionValue<number>, paint: (moving: boolean) => void,
 ) {
     const latest = useRef(paint);
     useLayoutEffect(() => { latest.current = paint; });
-    useLayoutEffect(() => { latest.current(moving.current); }, [cards, moving]);
     useLayoutEffect(() => {
         const pan = () => latest.current(true);
         const update = () => { frame.preRender(pan); };
