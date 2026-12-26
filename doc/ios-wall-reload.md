@@ -57,7 +57,7 @@ iOS 上 [Apple GPU 与 CPU 共享系统内存](https://developer.apple.com/docum
 
 ### Lattice 的大图请求
 
-上游以 `scripts/build-web.mjs` 固定的 `a82d000d077e4731427bff895db5dc6b3c3c8c7b` 为准。下列 `src/` 路径位于应用补丁后的构建检出。
+本次排查使用的上游提交为 `a82d000d077e4731427bff895db5dc6b3c3c8c7b`。下列 `src/` 路径位于应用补丁后的构建检出。
 
 - `src/components/app/lattice/PosterWall.tsx` 用相机缩放乘设备像素比得到 `pixelScale`，按视口外扩 `OVERSCAN = 500` 选择卡片。展开目标即使离开候选范围也可能额外保留。
 - `LatticePoster.tsx` 用卡片长边乘 `pixelScale` 选择图片档位。三倍屏上约 279 CSS px 的卡片可能请求 1024 档。`onPointerDownCapture` 在确定这次手势是点击还是拖动之前，就调用 `warmExpandedArtwork`。展开还会驱动周边卡片的宽、高、位置和缩放动画。歌词场景已经等待 `expansionSettled`，可复用这一信号。

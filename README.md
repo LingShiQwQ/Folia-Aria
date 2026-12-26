@@ -49,7 +49,9 @@
 
 ### 补全歌词和封面
 
-播放本地歌曲时，在播放面板的「本地」页打开「在线匹配」。搜索歌名或歌手，核对版本后点「应用到此歌曲」。应用先保存到曲库，再将可用的 `metadata.json`、`lyrics.lrc` 和封面图片导出到「文件」中的 `Folia-Aria/Matches`。导出失败的项目可以单独重试，原音频文件保持不变。
+播放本地歌曲时，在播放面板的「本地」页选择「匹配歌词」或「匹配元数据」。搜索歌名或歌手，在预览里确认要更新的内容，再点「应用到此歌曲」。只匹配歌词时，保持元数据和封面开关不动即可保留原资料。
+
+应用先保存到曲库，再将可用的 `metadata.json`、`lyrics.lrc` 和封面图片导出到「文件」中的 `Folia-Aria/Matches`。导出失败的项目可以单独重试，原音频文件保持不变。
 
 在线匹配会向相应的第三方服务发送搜索词或歌曲标识。匹配结果和可用性取决于来源、网络和账号状态。
 
@@ -59,7 +61,7 @@
 
 | 来源 | 作用 |
 | --- | --- |
-| [Folia-Major · chthollyphile](https://github.com/chthollyphile/folia-major/tree/a82d000d077e4731427bff895db5dc6b3c3c8c7b) | 提供曲库、播放界面、歌词渲染和可视化等核心 Web 功能。构建脚本取用固定版本，在其上应用 iOS 补丁。 |
+| [Folia-Major v0.8.5 · chthollyphile](https://github.com/chthollyphile/folia-major/tree/5e539b7f8655045241d56353c8cdf1b748be712b) | 提供曲库、播放界面、歌词渲染和可视化等核心 Web 功能。构建脚本取用固定版本，在其上应用 iOS 补丁。 |
 | [Folia-Sonnet · Folia-CE](https://github.com/Folia-CE/folia-sonnet/blob/7bc025c19827cf8f8683cb6ec27b56c8b5639a47/src/styles/androidPhoneFit.css) | 提供移动页面设计参考。Aria 根据 iPhone、iPad 的屏幕比例、触控方式和安全区重新适配布局。构建产物名中的 `sonnet` 指这套布局。 |
 | [Folia-Aria 的 iOS 实现](ios/App/App/) | 通过 Capacitor 连接包内 Web 页面与 Swift。Swift 管理系统文件选择器、目录授权、封面缩略图、AVPlayer、音频会话和系统媒体控制。 |
 
@@ -91,7 +93,7 @@ bash scripts/build-device-ipa.sh
 ```powershell
 npm ci
 $env:FOLIA_WEB_REF = Join-Path $PWD '.ai/folia-major-build'
-$ref = 'a82d000d077e4731427bff895db5dc6b3c3c8c7b'
+$ref = '5e539b7f8655045241d56353c8cdf1b748be712b'
 git init "$env:FOLIA_WEB_REF"
 git -C "$env:FOLIA_WEB_REF" fetch --depth 1 https://github.com/chthollyphile/folia-major.git $ref
 git -C "$env:FOLIA_WEB_REF" checkout --detach FETCH_HEAD

@@ -13,7 +13,7 @@ on:
         type: string
 
 env:
-  UPSTREAM_SHA: a82d000d077e4731427bff895db5dc6b3c3c8c7b
+  UPSTREAM_SHA: 5e539b7f8655045241d56353c8cdf1b748be712b
   EVIDENCE_DIR: dist/ci/ios-sim
 
 jobs:

@@ -67,8 +67,8 @@ async function checkCollection(suite) {
             window.dispatchEvent(new CustomEvent('folia:thermal', { detail: window.foliaThermalLevel }));
         }
         localStorage.setItem('library_suite_prompt_seen', 'true');
-        localStorage.setItem('folia_last_seen_guide_version', '0.8.2');
-        localStorage.setItem('folia_last_seen_ponder_onboarding_version', '0.8.2');
+        localStorage.setItem('folia_last_seen_guide_version', '0.8.5');
+        localStorage.setItem('folia_last_seen_ponder_onboarding_version', '0.8.5');
         localStorage.setItem('playback_entry_view_chosen', 'true');
         localStorage.setItem('folia_local_folder_access_checked', 'true');
         localStorage.setItem('last_home_view_tab', 'local');

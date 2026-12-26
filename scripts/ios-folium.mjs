@@ -63,4 +63,13 @@ export async function loadBuiltin(url: string) {
     replace(file, '    if (!isModsBridgeAvailable()) {\n        markSourceClientsSettled();',
         "    if (!isModsBridgeAvailable()) {\n        try {\n            await reconcileFoliumClients((await listMods()).mods, 'main');\n        } finally { markSourceClientsSettled(); }");
     replace(file, '() => import(/* @vite-ignore */ url)', "() => import('../iosBuiltins').then(m => m.loadBuiltin(url))");
+    // Built-ins can be ready on the first render. The Like button reads playback
+    // in its mount effect, before the parent App's passive effects would run.
+    if (mode === 'all') {
+        const actions = 'src/mods/runtime/hostActions.ts';
+        replace(actions, "import { useEffect, useRef } from 'react';",
+            "import { useEffect, useLayoutEffect, useRef } from 'react';");
+        replace(actions, '    useEffect(() => {\n        registerFoliumHostActions({',
+            '    useLayoutEffect(() => {\n        registerFoliumHostActions({');
+    }
 }

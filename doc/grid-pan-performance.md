@@ -25,7 +25,7 @@
 
 ## 2. 从手势到绘制
 
-以下 `src/` 均相对于 [构建脚本](../scripts/build-web.mjs) 固定的上游 `a82d000d077e4731427bff895db5dc6b3c3c8c7b`，以应用 iOS 补丁后的逻辑为准。Grid 目录为 `src/library/suites/grid/`。
+以下 `src/` 均相对于排查时使用的上游 `a82d000d077e4731427bff895db5dc6b3c3c8c7b`，以应用 iOS 补丁后的逻辑为准。Grid 目录为 `src/library/suites/grid/`。
 
 | 阶段 | 代码位置 | 目前的工作和风险 |
 |---|---|---|

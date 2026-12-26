@@ -15,6 +15,8 @@ html[data-folia-ios-layout='sonnet'] [data-folia-sheet='true'] .st-window > head
 
 /* 紧凑档底距 16px，展开和快捷操作时为第二行留出空间。 */
 html[data-folia-ios-layout='sonnet'] [data-ios-notices] {
+    inset-inline: 0;
+    align-items: center;
     top: auto;
     bottom: calc(120px + var(--ios-bar-lift));
     padding-inline: var(--folia-ios-left) var(--folia-ios-right);

@@ -20,22 +20,14 @@ export function patchOnlineMatch(replace) {
     const metadata = 'src/components/modal/LocalSongMetadataMatchDialog.tsx';
     replace(lyrics, "import { useTranslation } from 'react-i18next';",
         "import { useTranslation } from 'react-i18next';\nimport { useIosMatchDialog } from '../iosMatchDialog';");
-    replace(metadata, "import { useMemo, useRef, useState } from 'react';",
-        "import { useEffect, useMemo, useRef, useState } from 'react';\nimport { describeMatchFailure, iosMatchSources, useIosMatchDialog } from './iosMatchDialog';");
+    replace(metadata, "import { useCallback, useEffect, useMemo, useRef, useState } from 'react';",
+        "import { useCallback, useEffect, useMemo, useRef, useState } from 'react';\nimport { describeMatchFailure, iosMatchSources, useIosMatchDialog } from './iosMatchDialog';");
     replace(lyrics, '    const [isSaving, setIsSaving] = useState(false);',
         "    const match = useIosMatchDialog('lyrics');\n    const [isSaving, setIsSaving] = useState(false);");
     replace(metadata, '    const { t } = useTranslation();',
         "    const { t } = useTranslation();\n    const match = useIosMatchDialog('metadata');");
-    replace(metadata, "    const [useOnlineMetadata, setUseOnlineMetadata] = useState(song.titleOrigin !== 'import');",
-        "    const [useOnlineMetadata, setUseOnlineMetadata] = useState(match.ios || song.titleOrigin !== 'import');");
-    replace(metadata, `    const previewTitle = useOnlineMetadata && selected?.title ? selected.title : currentTitle;
-    const previewArtist = useOnlineMetadata && selectedArtist ? selectedArtist : currentArtist;
-    const previewAlbum = useOnlineMetadata && selected?.album?.name ? selected.album.name : currentAlbum;
-    const previewCoverUrl = useOnlineCover && selected?.coverUrl ? selected.coverUrl : currentCoverUrl;`,
-        `    const previewTitle = (useOnlineMetadata ? selected?.title : song.importedMetadata.title) || currentTitle;
-    const previewArtist = (useOnlineMetadata ? selectedArtist : song.importedMetadata.artistNames.join(', ')) || t('localMusic.unknownArtist');
-    const previewAlbum = (useOnlineMetadata ? selected?.album?.name : song.importedMetadata.albumName) || t('localMusic.unknownAlbum');
-    const previewCoverUrl = useOnlineCover && selected?.coverUrl ? selected.coverUrl : localCoverUrl;`);
+    replace(metadata, "metadataSwitch ?? shown?.usesOnlineMetadata ?? song.titleOrigin !== 'import'",
+        "metadataSwitch ?? (match.ios || (shown?.usesOnlineMetadata ?? song.titleOrigin !== 'import'))");
 
     for (const [file, kind, candidate] of [[lyrics, 'lyrics', 'selectedResult'], [metadata, 'metadata', 'selected']]) {
         const outer = kind === 'lyrics' ? '            data-folia-keyboard-window=' : '        <div data-folia-keyboard-window=';
@@ -92,117 +84,88 @@ export function patchOnlineMatch(replace) {
     replace(lyrics, '                        disabled={!selectedResult || isSaving}', '                        data-match-apply disabled={!selectedResult || isSaving}');
     replace(lyrics, "                            t('localMusic.save')", "                            t(match.ios ? 'localMusic.iosMatch.apply' : 'localMusic.save')");
 
-    replace(metadata, "    const sources = useCrossSourceParticipants('metadata').ready as OnlineMetadataSource[];",
-        `    const participants = useCrossSourceParticipants('metadata');
+    replace(metadata, "    const { ready, routes } = useCrossSourceParticipants('metadata');\n    const sources = ready as OnlineMetadataSource[];",
+        `    const { ready, routes, skipped } = useCrossSourceParticipants('metadata');
     const sources: OnlineMetadataSource[] = match.ios
-        ? Array.from(new Set(['deezer', ...iosMatchSources(participants.ready)]))
-        : participants.ready;`);
-    replace(metadata, '    const requestIdRef = useRef(0);', `    const currentRequest = useRef<AbortController | null>(null);
-    const [searched, setSearched] = useState(false);
+        ? Array.from(new Set(['deezer', ...iosMatchSources(ready)]))
+        : ready;`);
+    replace(metadata, '    const requestIdRef = useRef(0);', `    const requestIdRef = useRef(0);
+    const currentRequest = useRef<AbortController | null>(null);
     const [failure, setFailure] = useState<ReturnType<typeof describeMatchFailure> | null>(null);
-    useEffect(() => {
-        setQuery(buildLocalSongMetadataSearchQuery(song));
-        setResults([]);
-        setSelected(null);
-        setSearched(false);
-        setFailure(null);
-    }, [song.id]);
-    useEffect(() => {
-        setSearching(false);
-        setResults([]);
-        setSelected(null);
-        setSearched(false);
-        setFailure(null);
-        return () => {
-            currentRequest.current?.abort();
-            currentRequest.current = null;
-        };
+    useEffect(() => () => {
+        requestIdRef.current += 1;
+        currentRequest.current?.abort();
     }, [song.id, source]);`);
-    replace(metadata, '        const requestId = ++requestIdRef.current;\n        setSearching(true);\n        setSelected(null);',
-        `        currentRequest.current?.abort();
+    replace(metadata, '        const requestId = ++requestIdRef.current;\n        setSearching(true);',
+        `        const requestId = ++requestIdRef.current;
+        currentRequest.current?.abort();
         const request = new AbortController();
         currentRequest.current = request;
         const timeout = window.setTimeout(() => request.abort(new DOMException('Search timed out', 'TimeoutError')), 10000);
-        setSearching(true);
-        setSearched(true);
         setFailure(null);
         setResults([]);
-        setSelected(null);`);
-    replace(metadata, `            const next = await searchOnlineMetadata(source, safeQuery, target);
-            if (requestId === requestIdRef.current) setResults(next);
-        } catch (error) {
-            console.error('[LocalMusic] Manual metadata search failed:', error);
-            if (requestId === requestIdRef.current) setResults([]);
-        } finally {
-            if (requestId === requestIdRef.current) setSearching(false);`,
-        `            const next = await searchOnlineMetadata(source, safeQuery, target, { signal: request.signal, manual: true });
-            if (currentRequest.current === request) setResults(next);
-        } catch (error) {
-            if (currentRequest.current === request) {
-                setFailure(describeMatchFailure(request.signal.reason ?? error));
-                console.warn('[folia-match] metadata search failed', { source, track: song.id, error });
-            }
-        } finally {
-            window.clearTimeout(timeout);
-            if (currentRequest.current === request) setSearching(false);`);
+        setSearching(true);`);
+    replace(metadata, 'await searchOnlineMetadata(source, safeQuery, target);',
+        'await searchOnlineMetadata(source, safeQuery, target, { signal: request.signal, manual: true });');
+    replace(metadata, "            console.error('[LocalMusic] Manual metadata search failed:', error);",
+        `            if (requestId !== requestIdRef.current) return;
+            setFailure(describeMatchFailure(request.signal.reason ?? error));
+            console.warn('[folia-match] metadata search failed', { source, track: song.id, error });`);
+    replace(metadata, '            if (requestId === requestIdRef.current) setSearching(false);',
+        '            window.clearTimeout(timeout);\n            if (requestId === requestIdRef.current) setSearching(false);');
+    replace(metadata, '    }, [query, source, target]);', '    }, [query, source, target, song.id]);');
     replace(metadata, '<div role="dialog" aria-modal="true"', '<div data-match-window role="dialog" aria-modal="true" aria-labelledby="folia-metadata-match-title"');
     replace(metadata, '<header className=', '<header data-match-header className=');
     replace(metadata, '<h3 className="truncate text-lg font-bold">',
         '<h3 id="folia-metadata-match-title" ref={match.headingRef} tabIndex={match.ios ? -1 : undefined} className="truncate text-lg font-bold">');
     replace(metadata, '<button type="button" onClick={onClose}', "<button type=\"button\" aria-label={t('localMusic.cancel')} onClick={onClose}");
-    replace(metadata, `                <div className="flex min-h-0 flex-1 flex-col gap-4 p-5">
-                    <div className="flex gap-2">`, `                <div className="flex min-h-0 flex-1 flex-col gap-4 p-5" data-match-body>
+    replace(metadata, `                <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-5 custom-scrollbar">
+                    <div className="flex gap-2">`, `                <div data-match-body className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-5 custom-scrollbar">
                     <div data-match-list className="contents">
                     <div data-match-search className="contents">
                     <div data-match-source className="flex gap-2">`);
-    replace(metadata, 'onClick={() => { setSource(item); setResults([]); setSelected(null); }}',
-        `aria-pressed={source === item} disabled={busy} onClick={() => {
-                                if (item === source) return;
-                                currentRequest.current?.abort();
-                                currentRequest.current = null;
-                                setSource(item);
-                                setResults([]);
-                                setSelected(null);
-                            }}`);
+    replace(metadata, '<button type="button" onClick={() => {\n                                    if (item !== source) setSource(item);',
+        `<button type="button" aria-pressed={source === item} disabled={busy} onClick={() => {
+                                    if (item === source) return;
+                                    setSource(item);
+                                    setResults([]);
+                                    setSelected(null);
+                                    setFailure(null);
+                                    setSearching(false);`);
     replace(metadata, '{SOURCE_LABEL_KEYS[item] ? t(SOURCE_LABEL_KEYS[item]) : omni.getProviderLabel(item)}',
         "{item === 'deezer' ? 'Deezer' : SOURCE_LABEL_KEYS[item] ? t(SOURCE_LABEL_KEYS[item]) : omni.getProviderLabel(item)}");
     replace(metadata, '<form onSubmit=', '<form data-match-form onSubmit=');
     replace(metadata, '<label className="flex min-w-0', '<label data-match-field className="flex min-w-0');
     replace(metadata, '<input value={query}', "<input aria-label={t('localMusic.searchForSong')} value={query}");
     replace(metadata, 'disabled={searching || !query.trim()}', 'disabled={!source || searching || busy || !query.trim()}');
-    replace(metadata, '<div className="min-h-48 flex-1 space-y-2 overflow-y-auto custom-scrollbar">',
+    replace(metadata, '<div className="min-h-48 shrink-0 space-y-2">',
         `</div>
-                    <div data-match-scroll ref={match.resultsRef} className="min-h-48 flex-1 space-y-2 overflow-y-auto custom-scrollbar">`);
-    replace(metadata, 'onClick={() => { setSelected(candidate); if (!candidate.coverUrl) setUseOnlineCover(false); }}',
+                    <div data-match-scroll ref={match.resultsRef} className="min-h-48 shrink-0 space-y-2">`);
+    replace(metadata, 'onClick={() => setSelected(candidate)}',
         'aria-pressed={selected === candidate} disabled={busy} onClick={event => { setSelected(candidate); match.showPreview(event.currentTarget); }}');
-    replace(metadata, `                        {!searching && results.length === 0 && <div className="flex h-48 items-center justify-center text-sm opacity-40">{t('localMusic.enterMetadataSearch')}</div>}
-                    </div>
-                    {selected && (
-                        <div className="grid gap-3 sm:grid-cols-2">`,
+    replace(metadata, '                        {!searching && results.length === 0 && (',
         `                        {failure && <p role="alert" className="p-4 text-sm">{t('localMusic.iosMatch.' + failure)}</p>}
-                        {!searching && !failure && results.length === 0 &&
-                            <p className="p-4 text-sm opacity-65">{t(!source
-                                ? participants.skipped.some(item => item.reason === 'needs-account') ? 'localMusic.iosMatch.login' : 'localMusic.iosMatch.unavailable'
-                                : searched ? 'localMusic.noResults' : 'localMusic.enterMetadataSearch')}</p>}
-                    </div>
-                    </div>
+                        {!source && <p className="p-4 text-sm">{t(skipped.some(item => item.reason === 'needs-account')
+                            ? 'localMusic.iosMatch.login' : 'localMusic.iosMatch.unavailable')}</p>}
+                        {source && !searching && !failure && results.length === 0 && (`);
+    replace(metadata, '                    {selected && (\n                        <div className="grid gap-3 sm:grid-cols-2">',
+        `                    </div>
                     <div data-match-preview className="contents">
                     {match.ios && <button type="button" data-match-back ref={match.previewRef} onClick={match.showSearch}>
                         {t('localMusic.iosMatch.back')}
                     </button>}
                     {selected && (
                         <div data-match-preview-cards className="grid gap-3 sm:grid-cols-2">`);
-    replace(metadata, `                    <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex flex-wrap items-center gap-3">`,
+    replace(metadata, `                </div>
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-current/10 px-5 py-4">
+                    <div className="flex flex-wrap items-center gap-3">`,
         `                    </div>
                 </div>
-                    <div data-match-footer className="flex flex-wrap items-center justify-between gap-3 px-5 pb-5">
-                        <div data-match-secondary className="flex flex-wrap items-center gap-3">`);
-    replace(metadata, '                        <button type="button" disabled={!selected || busy}',
-        '                        <button data-match-apply type="button" disabled={!selected || busy}');
+                <div data-match-footer className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-current/10 px-5 py-4">
+                    <div data-match-secondary className="flex flex-wrap items-center gap-3">`);
+    replace(metadata, '<button type="button" disabled={!selected || busy}',
+        '<button data-match-apply type="button" disabled={!selected || busy}');
     replace(metadata, "}{t('localMusic.applyMetadataMatch')}", "}{t(match.ios ? 'localMusic.iosMatch.apply' : 'localMusic.applyMetadataMatch')}");
-    replace(metadata, '                    </div>\n                </div>\n            </div>\n            {confirmDialog}',
-        '                    </div>\n            </div>\n            {confirmDialog}');
     replace(metadata, "            console.error('[LocalMusic] Failed to apply manual metadata match:', error);",
         `            console.error('[LocalMusic] Failed to apply manual metadata match:', error);
             setStatusMessage({ type: 'error', text: t('localMusic.matchFailed') });`);
@@ -218,16 +181,17 @@ export function patchOnlineMatch(replace) {
         `    const libraryRefreshRevision = useRef(0);
     const onRefreshLocalSongs = useCallback(async () => {
         const revision = ++libraryRefreshRevision.current;`);
-    replace(playback, '        setLocalSongs(songs);\n        const songsById =',
-        '        if (revision !== libraryRefreshRevision.current) return;\n        setLocalSongs(songs);\n        const songsById =');
-    replace(playback, '        if (!record || !rebuilt || Boolean(rebuilt.isPureMusic) === Boolean(playingBefore.isPureMusic)) return;',
+    replace(playback, '        setLocalSongs(songs);\n        // One rebuilder',
+        '        if (revision !== libraryRefreshRevision.current) return;\n        setLocalSongs(songs);\n        // One rebuilder');
+    replace(playback, '        if (record) await followPureMusicMark(playingBefore, rebuiltPlaying, record, () => true);',
+        `        if (isIosNativeSource(usePlaybackStore.getState().audioSrc)
+            && rebuiltPlaying.album?.coverUrl !== playingBefore.album?.coverUrl) {
+            setManagedCachedCoverUrl(rebuiltPlaying.album?.coverUrl ?? null);
+        }
+        if (record) await followPureMusicMark(playingBefore, rebuiltPlaying, record, () => revision === libraryRefreshRevision.current);`);
+    replace(playback, '        if (Boolean(rebuilt.isPureMusic) === Boolean(shownBefore.isPureMusic)) return;',
         `        const nativePlayback = isIosNativeSource(usePlaybackStore.getState().audioSrc);
-        if (!record || !rebuilt || (!nativePlayback && Boolean(rebuilt.isPureMusic) === Boolean(playingBefore.isPureMusic))) return;
-        if (nativePlayback && rebuilt.album?.coverUrl !== playingBefore.album?.coverUrl) {
-            setManagedCachedCoverUrl(rebuilt.album?.coverUrl ?? null);
-        }`);
-    replace(playback, '        if (!isSamePlaybackSong(shown.currentSong, playingBefore)) return;\n        // The screen',
-        '        if (revision !== libraryRefreshRevision.current || !isSamePlaybackSong(shown.currentSong, playingBefore)) return;\n        // The screen');
+        if (!nativePlayback && Boolean(rebuilt.isPureMusic) === Boolean(shownBefore.isPureMusic)) return;`);
     replace(playback, `        // The screen has this source and these lyrics or none already (a stale flag in a snapshot
         // "flipping"): nothing changes, so the current line is not cleared.
         if (resolvedLyrics.source === shown.activeLocalLyricsSource
@@ -236,7 +200,7 @@ export function patchOnlineMatch(replace) {
         setActiveLocalLyricsSource(resolvedLyrics.source);
         setCurrentLineIndex(-1);`,
         `        if (nativePlayback && (!isIosNativeSource(shown.audioSrc)
-            || (playingBefore.iosQueueItemId && playingBefore.iosQueueItemId !== shown.currentSong?.iosQueueItemId))) return;
+            || (shownBefore.iosQueueItemId && shownBefore.iosQueueItemId !== shown.currentSong?.iosQueueItemId))) return;
         if (resolvedLyrics.source === shown.activeLocalLyricsSource) {
             if (nativePlayback) {
                 // The raw lyrics also identify an extension's empty input when its output has lines.
@@ -252,8 +216,8 @@ export function patchOnlineMatch(replace) {
         setActiveLocalLyricsSource(resolvedLyrics.source);
         setCurrentLineIndex(-1);
         if (nativePlayback) supplyLyricsAfterEmptyLoad();`);
-    replace(playback, '    }, [loadFoliaPlaylists, setCurrentSong, setIsLyricsLoading, setLyrics, setPlayQueue, shouldAutoPlayRef]);',
-        '    }, [loadFoliaPlaylists, setCurrentSong, setIsLyricsLoading, setLyrics, setManagedCachedCoverUrl, setPlayQueue, shouldAutoPlayRef]);');
+    replace(playback, '    }, [followPureMusicMark, loadFoliaPlaylists, setCurrentSong, setIsLyricsLoading, setPlayQueue, shouldAutoPlayRef]);',
+        '    }, [followPureMusicMark, loadFoliaPlaylists, setCurrentSong, setIsLyricsLoading, setManagedCachedCoverUrl, setPlayQueue, shouldAutoPlayRef]);');
     replace(playback, '            if (isLocalPlaybackSong(matchedFor)) {\n                await loadLocalSongs();',
         `            if (isLocalPlaybackSong(matchedFor)) {
                 if (isIosNativeSource(usePlaybackStore.getState().audioSrc)) {
@@ -272,7 +236,7 @@ export function patchOnlineMatch(replace) {
     replace(selection, '    await applyMatchedMetadata(input.songId,', '    savedSong = await applyMatchedMetadata(input.songId,', 2);
     replace(selection, '    await restoreImportedMetadata(input.songId,', '    savedSong = await restoreImportedMetadata(input.songId,');
     replace(selection, "  const coverAttempted = input.cover === 'online'",
-        "  if (input.matchMode !== 'automatic') reportIosMatchExport(savedSong);\n  const coverAttempted = input.cover === 'online'");
+        "  reportIosMatchExport(savedSong);\n  const coverAttempted = input.cover === 'online'");
 
     const dialogs = 'src/components/app/dialogs/AppDialogs.tsx';
     replace(dialogs, "import { StatusToast } from './StatusToast';",
@@ -304,47 +268,48 @@ export function patchOnlineMatch(replace) {
 
 function patchMatchSearch(replace, lyricDir) {
     const metadata = 'src/services/onlineMetadataSearchService.ts';
-    replace(metadata, 'import { getLyricSourceAccess }', 'import { getIosManualMatchAccess, getLyricSourceAccess }');
-    replace(metadata, 'options: { limit?: number; signal?: AbortSignal }', 'options: { limit?: number; signal?: AbortSignal; manual?: boolean }');
+    replace(metadata, '        priority?: LyricSourceFallbackPriority;', '        manual?: boolean;\n        priority?: LyricSourceFallbackPriority;');
     replace(metadata, "import type { LocalSongMetadataSource } from '../types/localLibrary';",
-        "import type { LocalSongMetadataSource } from '../types/localLibrary';\nimport { searchIosMatchMetadata } from './iosLocalMusic';");
-    replace(metadata, '    const results = await waitForProvider(getLyricSourceAccess(source).search(safeQuery, limit, target), options.signal);',
-        `    const request = source === 'deezer'
+        "import type { LocalSongMetadataSource } from '../types/localLibrary';\nimport { isIosNativeRuntime, searchIosMatchMetadata } from './iosLocalMusic';\nimport { manualMatchAccess } from './iosProviderMatch';");
+    replace(metadata, `    const access = getLyricSourceAccess(source, 'metadata', options.priority);
+    const results = await waitForProvider(access.search(safeQuery, limit, target), options.signal);`,
+        `    const provider = getLyricSourceAccess(source, 'metadata', options.priority);
+    const access = options.manual ? manualMatchAccess(source, provider) : provider;
+    const request = options.manual && source === 'deezer' && isIosNativeRuntime()
         ? searchIosMatchMetadata(safeQuery, limit)
-        : (options.manual ? getIosManualMatchAccess(source) : getLyricSourceAccess(source)).search(safeQuery, limit, target);
+        : access.search(safeQuery, limit, target);
     const results = await waitForProvider(request, options.signal);`);
-    replace(metadata, '    return results\n        .map(result => normalizeOnlineMetadataCandidate(source, result, target))',
+    replace(metadata, '    const candidates = results.map(result => normalizeOnlineMetadataCandidate(source, result, target));',
         `    const candidates = results.map(result => normalizeOnlineMetadataCandidate(source, result, target));
     if (source === 'netease' && options.manual && isIosNativeRuntime()
-        && safeQuery !== buildLyricSearchQuery(target.title, target.artist, target.album)) return candidates.slice(0, limit);
-    return candidates`);
-    replace(metadata, 'import { searchIosMatchMetadata }', 'import { isIosNativeRuntime, searchIosMatchMetadata }');
+        && safeQuery !== buildLyricSearchQuery(target.title, target.artist, target.album)) return candidates.slice(0, limit);`);
 
     const coverCache = 'src/services/coverCache.ts';
     replace(coverCache, "import { isCoverFetchedThroughProxy } from '../utils/coverUrl';",
         "import { isCoverFetchedThroughProxy } from '../utils/coverUrl';\nimport { isIosNativeRuntime } from './iosLocalMusic';\nimport { fetchIosProviderCover } from './iosProviderMatch';");
-    replace(coverCache, `    const response = await fetch(buildCoverRequestUrl(coverUrl), { mode: 'cors' });
-    if (response.ok === false) throw new Error(\`Cover request failed: \${response.status}\`);
-    return await response.blob();`, `    if (isIosNativeRuntime()) {
+    replace(coverCache, "    const response = await fetch(buildCoverRequestUrl(coverUrl), { mode: 'cors', signal });",
+        `    if (isIosNativeRuntime()) {
+        signal?.throwIfAborted();
         const nativeCover = await fetchIosProviderCover(coverUrl);
+        signal?.throwIfAborted();
         if (nativeCover) return nativeCover;
+        // Automatic downloads already carry the upstream cancellation signal and timeout.
+        signal ??= AbortSignal.timeout(8000);
     }
-    const abort = isIosNativeRuntime() ? new AbortController() : null;
-    const timeout = abort ? setTimeout(() => abort.abort(), 8000) : undefined;
-    try {
-        const response = await fetch(buildCoverRequestUrl(coverUrl), { mode: 'cors', signal: abort?.signal });
-        if (response.ok === false) throw new Error(\`Cover request failed: \${response.status}\`);
-        return await response.blob();
-    } finally {
-        clearTimeout(timeout);
-    }`);
+    const response = await fetch(buildCoverRequestUrl(coverUrl), { mode: 'cors', signal });`);
 
+    // The native tabs are still available without the desktop relay's registry entries.
+    replace('src/utils/lyrics/lyricSourceLabels.ts',
+        'const getSourceName = (source: LyricProviderSource | undefined): string => {',
+        `const getSourceName = (source: LyricProviderSource | undefined): string => {
+    if (source === 'netease' || source === 'qq') return i18n.t('lyricProvider.' + source);`);
     const hook = lyricDir + 'useLyricMatchSearch.ts';
     replace(hook, "import { useEffect, useRef, useState } from 'react';",
         "import { useEffect, useRef, useState } from 'react';\nimport { describeMatchFailure, iosMatchSources } from '../iosMatchDialog';\nimport { isIosNativeRuntime } from '../../../services/iosLocalMusic';");
-    replace(hook, '    const offered = useLyricMatchSources();', '    const offered = iosMatchSources(useLyricMatchSources());');
-    replace(hook, 'useState<LyricProviderSource>(LYRIC_SOURCES[0].id);',
-        "useState<LyricProviderSource>(() => isIosNativeRuntime() ? 'amll' : LYRIC_SOURCES[0].id);");
+    replace(hook, '    const offered = useLyricMatchSources();',
+        '    const available = useLyricMatchSources();\n    const offered = { ...available, sources: iosMatchSources(available.sources) };');
+    replace(hook, '    const fallback = sources.find(id => getLyricSource(id)?.platform)',
+        '    const fallback = isIosNativeRuntime() ? AMLL_SOURCE : sources.find(id => getLyricSource(id)?.platform)');
     replace(hook, '    const [isSearching, setIsSearching] = useState(false);',
         "    const [isSearching, setIsSearching] = useState(false);\n    const [failure, setFailure] = useState<ReturnType<typeof describeMatchFailure> | null>(null);");
     replace(hook, '        const text = typed.trim();', '        const text = typed.trim();\n        setFailure(null);');
@@ -353,7 +318,8 @@ function patchMatchSearch(replace, lyricDir) {
                 setFailure(describeMatchFailure(error));
                 console.warn('[folia-match] lyric search failed', { source: activeSource, error });
             }`);
-    replace(hook, '    }, [song]);', '        return () => { requestIdRef.current += 1; };\n    }, [song]);');
+    replace(hook, '            void runSearch(songQuery, source, true);\n            return;',
+        '            void runSearch(songQuery, source, true);\n            return () => { requestIdRef.current += 1; };');
     replace(hook, '        setSource,\n        sources,', `        setSource: (next: LyricProviderSource) => {
             if (next === source) return;
             requestIdRef.current += 1;
@@ -403,31 +369,25 @@ function patchMatchSearch(replace, lyricDir) {
         "        if (reportErrors) throw error;\n        console.warn('[AMLLDB] Search failed:', params, error);");
 
     const sources = 'src/utils/lyrics/lyricMatchSources.ts';
-    replace(sources, "import { calculateMatchScore } from './matchScore';",
-        "import { calculateMatchScore } from './matchScore';\nimport { buildLyricSearchQuery } from './searchQuery';");
     replace(sources, "import { getOnlineMusicProvider } from '../../services/onlineMusic/providerRegistry';",
-        "import { getOnlineMusicProvider } from '../../services/onlineMusic/providerRegistry';\nimport { isIosNativeRuntime } from '../../services/iosLocalMusic';\nimport { manualMatchAccess } from '../../services/iosProviderMatch';");
-    replace(sources, 'export async function searchLyricsByMatchSource(', `export function getIosManualMatchAccess(source: LyricProviderSource): LyricSourceAccess {
-    return manualMatchAccess(source, getLyricSourceAccess(source));
-}
-
-export async function searchLyricsByMatchSource(`);
+        "import { getOnlineMusicProvider } from '../../services/onlineMusic/providerRegistry';\nimport { buildLyricSearchQuery } from './searchQuery';\nimport { isIosNativeRuntime } from '../../services/iosLocalMusic';\nimport { manualMatchAccess } from '../../services/iosProviderMatch';");
     replace(sources, '    target: LyricMatchSearchTarget,\n): Promise<SongResult[]> {\n    for (const params',
         '    target: LyricMatchSearchTarget,\n    reportErrors = false,\n): Promise<SongResult[]> {\n    for (const params');
     replace(sources, 'searchAmllDbSongs(params, AMLL_DB_SEARCH_PAGE_SIZE)', 'searchAmllDbSongs(params, AMLL_DB_SEARCH_PAGE_SIZE, reportErrors)');
     replace(sources, 'async function fetchAmllDbCandidateLyrics(song: SongResult)', 'async function fetchAmllDbCandidateLyrics(song: SongResult, reportErrors = false)');
     replace(sources, 'fetchAmllDbLyrics(platform, getAmllDbMusicIds(platform, song))',
         'fetchAmllDbLyrics(platform, getAmllDbMusicIds(platform, song), reportErrors)');
-    replace(sources, '    return sortByMatchScore(await getLyricSourceAccess(source).search(query, MATCH_WINDOW_SEARCH_LIMIT, target), target);',
-        `    if (source === 'amll' && isIosNativeRuntime()) return searchAmllDbLyricCandidates(query, target, true);
-    const candidates = await getIosManualMatchAccess(source).search(query, MATCH_WINDOW_SEARCH_LIMIT, target);
+    replace(sources, `    const access = getLyricSourceAccess(source);
+    const songs = await access.search(query, MATCH_WINDOW_SEARCH_LIMIT, target);`,
+        `    if (source === 'amll' && isIosNativeRuntime()) return { songs: await searchAmllDbLyricCandidates(query, target, true) };
+    const access = manualMatchAccess(source, getLyricSourceAccess(source));
+    const songs = await access.search(query, MATCH_WINDOW_SEARCH_LIMIT, target);
     if (source === 'netease' && isIosNativeRuntime()
         && query.trim() !== buildLyricSearchQuery(target.title, target.artist, target.album)) {
-        return candidates;
-    }
-    return sortByMatchScore(candidates, target);`);
+        return { songs };
+    }`);
     replace(sources, '    const result = await getLyricSourceAccess(source).fetch(selectedResult, { chorusRanges: [] });',
         `    const result = source === 'amll' && isIosNativeRuntime()
         ? await fetchAmllDbCandidateLyrics(selectedResult, true)
-        : await getIosManualMatchAccess(source).fetch(selectedResult, { chorusRanges: [] });`);
+        : await manualMatchAccess(source, getLyricSourceAccess(source)).fetch(selectedResult, { chorusRanges: [] });`);
 }

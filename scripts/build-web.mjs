@@ -14,8 +14,10 @@ import { installBuiltins } from './ios-folium.mjs';
 import { webDigest } from './sign-web.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const REF = process.env.FOLIA_WEB_REF || 'D:\\Data\\Projects\\folia-web-reference';
-const PINNED_SHA = 'a82d000d077e4731427bff895db5dc6b3c3c8c7b';
+const localRef = path.join(REPO, '.ai', 'folia-major-build');
+const REF = process.env.FOLIA_WEB_REF || (fs.existsSync(path.join(localRef, '.git'))
+    ? localRef : 'D:\\Data\\Projects\\folia-web-reference');
+const PINNED_SHA = '5e539b7f8655045241d56353c8cdf1b748be712b';
 const candidate = process.argv.includes('--candidate');
 const expectedSha = candidate ? process.env.FOLIA_CANDIDATE_SHA : PINNED_SHA;
 if (candidate && (!process.argv.includes('--no-sync') || !/^[a-f0-9]{40}$/.test(expectedSha ?? ''))) {
@@ -106,7 +108,8 @@ entry = stripMarkerBlock(entry, HARNESS_MARKER);
 entry = stripMarkerBlock(entry, AUDIO_MARKER);
 entry = stripMarkerBlock(entry, SONNET_MARKER);
 entry = stripMarkerBlock(entry, LIFECYCLE_MARKER);
-const patch = `\n// ${HARNESS_MARKER}:begin 第三步验收调试台，只在 VITE_FOLIA_FIXTURE=1 时装载。\nif (import.meta.env.VITE_FOLIA_FIXTURE === '1') {\n    // 首启会弹版本更新、播放入口选择、凝彩引导，都会挡住舞台：在 bootstrap 求值前标记为已看过。\n    localStorage.setItem('folia_last_seen_guide_version', '0.8.2');\n    localStorage.setItem('folia_last_seen_ponder_onboarding_version', '0.8.2');\n    localStorage.setItem('playback_entry_view_chosen', 'true');\n    localStorage.setItem('playback_entry_view', 'player');\n    localStorage.setItem('library_suite_prompt_seen', 'true');\n    localStorage.setItem('folia_local_folder_access_checked', 'true');\n    localStorage.setItem('visualizer_mode', 'classic');\n    void import('./debug/foliaIosHarness').then((m) => m.installFoliaDebugHarness());\n}\n// ${HARNESS_MARKER}:end\n` + `\n// ${AUDIO_MARKER}:begin iOS 系统音频桥：检测到原生插件才装载，浏览器里零影响。\nif (iosPlugin('FoliaAudio')) {\n    void import('./services/iosAudioBridge').then((m) => m.installIosAudioBridge());\n}\n// ${AUDIO_MARKER}:end\n`;
+const upstreamVersion = JSON.parse(fs.readFileSync(path.join(REF, 'package.json'), 'utf8')).version;
+const patch = `\n// ${HARNESS_MARKER}:begin 第三步验收调试台，只在 VITE_FOLIA_FIXTURE=1 时装载。\nif (import.meta.env.VITE_FOLIA_FIXTURE === '1') {\n    // 首启会弹版本更新、播放入口选择、凝彩引导，都会挡住舞台：在 bootstrap 求值前标记为已看过。\n    localStorage.setItem('folia_last_seen_guide_version', ${JSON.stringify(upstreamVersion)});\n    localStorage.setItem('folia_last_seen_ponder_onboarding_version', ${JSON.stringify(upstreamVersion)});\n    localStorage.setItem('playback_entry_view_chosen', 'true');\n    localStorage.setItem('playback_entry_view', 'player');\n    localStorage.setItem('library_suite_prompt_seen', 'true');\n    localStorage.setItem('folia_local_folder_access_checked', 'true');\n    localStorage.setItem('visualizer_mode', 'classic');\n    void import('./debug/foliaIosHarness').then((m) => m.installFoliaDebugHarness());\n}\n// ${HARNESS_MARKER}:end\n` + `\n// ${AUDIO_MARKER}:begin iOS 系统音频桥：检测到原生插件才装载，浏览器里零影响。\nif (iosPlugin('FoliaAudio')) {\n    void import('./services/iosAudioBridge').then((m) => m.installIosAudioBridge());\n}\n// ${AUDIO_MARKER}:end\n`;
 // Sonnet样式块：只有 FOLIA_IOS_LAYOUT=sonnet 的构建才有这一段；CSS 静态导入排在
 // bootstrap 动态导入之前，标记在 React 挂载前写好。浏览器里可用 ?sonnet=1 自查样式。
 const sonnetPatch = sonnetLayout
@@ -206,7 +209,7 @@ const TYPES_EDITS = [
 
 const SERVICE_EDITS = [
     {
-        anchor: "import { LocalSong, LyricData, LocalLibrarySnapshot, LocalLibrarySnapshotFile, LocalLibrarySnapshotNode, type SongResult } from '../types';",
+        anchor: "import { LOCAL_MUSIC_UPDATED_EVENT, notifyLocalMusicUpdated } from './localMusicEvents';",
         position: 'after',
         addition: [
             '// folia-ios-native:begin iOS 本地导入依赖',
@@ -467,15 +470,10 @@ if (sonnetLayout) {
         'viewportWidth - BRAVAIS_PANEL_VIEWPORT_MARGIN',
         "viewportWidth - (typeof document !== 'undefined' && document.documentElement.dataset.foliaIosLayout === 'sonnet' ? 24 : BRAVAIS_PANEL_VIEWPORT_MARGIN)");
     replaceMobileAnchor('src/components/app/dialogs/AppDialogs.tsx',
-        '<div className="pointer-events-none fixed inset-x-0 top-[30px]',
-        '<div data-ios-notices className="pointer-events-none fixed inset-x-0 top-[30px]');
-    replaceMobileAnchor('src/types.ts', 'export interface StatusMessage {',
-        'export interface StatusMessage {\n  iosMatching?: boolean;');
-    replaceMobileAnchor('src/components/app/playback/start/useLibraryPlaybackController.ts',
-        "type: 'info', text: t('status.matchingLyricsAndCover')",
-        "type: 'info', iosMatching: true, text: t('status.matchingLyricsAndCover')");
+        '<div className="status-toast-stack pointer-events-none fixed',
+        '<div data-ios-notices className="status-toast-stack pointer-events-none fixed');
     replaceMobileAnchor('src/components/app/dialogs/StatusToast.tsx', 'ref={toastLayoutRef}',
-        'ref={toastLayoutRef} data-ios-status={toast.iosMatching ? "matching" : toast.type}');
+        'ref={toastLayoutRef} data-ios-status={toast.activity === "loading" && toast.channel === "playback-load" && toast.text === t("status.matchingLyrics") ? "matching" : toast.type}');
 }
 function replaceMobileAnchor(file, before, after, count = 1) {
     const target = path.join(REF, file);
@@ -536,13 +534,13 @@ replaceMobileAnchor('src/services/localLibraryAvailability.ts', '  if (window.el
 replaceMobileAnchor('src/services/localMusicService.ts',
     'export async function importFolder(expectedRootName?: string): Promise<LocalSong[]> {',
     'export async function importFolder(expectedRootName?: string, report?: (message: string, failed: boolean) => void, onIosOutcome?: (result: IosFolderImportOutcome) => void): Promise<LocalSong[]> {');
-replaceMobileAnchor('src/services/localMusicService.ts',
-    'function notifyLocalMusicUpdated() {\n    window.dispatchEvent(new CustomEvent(LOCAL_MUSIC_UPDATED_EVENT));',
-    'function notifyLocalMusicUpdated(snapshot?: Promise<LocalSong[]>) {\n    window.dispatchEvent(new CustomEvent(LOCAL_MUSIC_UPDATED_EVENT, { detail: snapshot }));');
+replaceMobileAnchor('src/services/localMusicEvents.ts',
+    'export const notifyLocalMusicUpdated = (): void => {\n    window.dispatchEvent(new CustomEvent(LOCAL_MUSIC_UPDATED_EVENT));',
+    "export const notifyLocalMusicUpdated = (snapshot?: Promise<import('../types').LocalSong[]>): void => {\n    window.dispatchEvent(new CustomEvent(LOCAL_MUSIC_UPDATED_EVENT, { detail: snapshot }));");
 
 const uiEffects = 'src/components/app/playback/bridges/usePlaybackUiEffects.ts';
-replaceMobileAnchor(uiEffects, "import type { StatusMessage } from '../../../../types';",
-    "import type { LocalSong, StatusMessage } from '../../../../types';");
+replaceMobileAnchor(uiEffects, "import type React from 'react';",
+    "import type React from 'react';\nimport type { LocalSong } from '../../../../types';");
 replaceMobileAnchor(uiEffects, '    loadLocalSongs: () => void | Promise<void>;',
     '    loadLocalSongs: (snapshot?: Promise<LocalSong[]>) => void | Promise<void>;');
 replaceMobileAnchor(uiEffects, '        const handleLocalMusicUpdated = () => {\n            void loadLocalSongs();',
@@ -677,16 +675,16 @@ replaceMobileAnchor(bravaisCollection, '        onPlayItem: callbacks.onPlayItem
             }
             callbacks.onPlayItem(key, options);
         },`);
-replaceMobileAnchor(bravaisCollection, '    }), [callbacks, entries, focus.initialKey,',
-    '    }), [callbacks, collection.source, entries, focus.initialKey,');
+replaceMobileAnchor(bravaisCollection, '    }), [callbacks, deleting, entries, focus.initialKey,',
+    '    }), [callbacks, collection.source, deleting, entries, focus.initialKey,');
 
 const collectionActions = 'src/library/core/collection/mutations/useCollectionActions.ts';
 replaceMobileAnchor(collectionActions, "import type { SongResult } from '../../../../types';",
     "import type { SongResult } from '../../../../types';\nimport type { PlaybackNavigationOptions } from '../../../../types/appPlayback';");
 replaceMobileAnchor(collectionActions, '    playTrack: (track: SongResult) => void;',
     '    playTrack: (track: SongResult, options?: PlaybackNavigationOptions) => void;');
-replaceMobileAnchor(collectionActions, '        playTrack: (track: SongResult) => latest.current.port.playTrack(track, latest.current.view.contextTracks),',
-    '        playTrack: (track: SongResult, options?: PlaybackNavigationOptions) => latest.current.port.playTrack(track, latest.current.view.contextTracks, options),');
+replaceMobileAnchor(collectionActions, '        playTrack: (track: SongResult) => latest.current.port.playTrack(track, latest.current.view.trackClickQueue),',
+    '        playTrack: (track: SongResult, options?: PlaybackNavigationOptions) => latest.current.port.playTrack(track, latest.current.view.trackClickQueue, options),');
 const libraryPorts = 'src/library/core/shared/ports.contract.ts';
 replaceMobileAnchor(libraryPorts, "import type { SongResult, StatusMessage } from '../../../types';",
     "import type { SongResult, StatusMessage } from '../../../types';\nimport type { PlaybackNavigationOptions } from '../../../types/appPlayback';");
@@ -731,8 +729,8 @@ replaceMobileAnchor(bootstrap, '        noteFoliumFirstScreenMounted();',
         noteFoliumFirstScreenMounted();`);
 
 const bravaisList = 'src/library/suites/bravais/BravaisListPanel.tsx';
-replaceMobileAnchor(bravaisList, "import React, { useEffect, useMemo } from 'react';",
-    "import React, { useEffect, useLayoutEffect, useMemo } from 'react';");
+replaceMobileAnchor(bravaisList, "import React, { useEffect, useMemo, useRef } from 'react';",
+    "import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';");
 replaceMobileAnchor(bravaisList, "import { List, useListRef, type RowComponentProps } from 'react-window';",
     "import { List, useListCallbackRef, type RowComponentProps } from 'react-window';");
 replaceMobileAnchor(bravaisList, "import { useTranslation } from 'react-i18next';",
@@ -1006,9 +1004,15 @@ step('3/6 类型检查');
 
 step('4/6 构建（ELECTRON=true 让 base 变相对路径）');
 console.log(`  移动样式布局: ${iosLayout}`);
+// Capacitor 只托管静态资源，没有桌面 IPC 或 /api/lyric-proxy。
+// 网易云和 QQ 的手动匹配走 iosProviderMatch，继续使用原生 HTTP。
+const buildEnv = {
+    ELECTRON: 'true', FOLIA_LYRIC_FALLBACK_PLATFORMS: '',
+    VITE_FOLIA_FIXTURE: fixtureMode, VITE_FOLIA_IOS_LAYOUT: iosLayout, VITE_FOLIA_IOS_AUDIO: iosAudio,
+};
 run(NPM, ['run', 'build'], {
     cwd: REF,
-    env: cleanEnv({ ELECTRON: 'true', VITE_FOLIA_FIXTURE: fixtureMode, VITE_FOLIA_IOS_LAYOUT: iosLayout, VITE_FOLIA_IOS_AUDIO: iosAudio }),
+    env: cleanEnv(buildEnv),
     stdio: 'inherit',
     maxBuffer: 64 * 1024 * 1024,
 });
@@ -1091,10 +1095,11 @@ console.log(`  校验：跳转计时 ${seekTokens.length} 个标记都在产物�
 const report = {
     builtAt: new Date().toISOString(),
     upstreamSha: head,
+    upstreamVersion,
     webDigest: webDigest(OUT),
     folium: process.env.FOLIA_IOS_FOLIUM ?? 'off',
     upstreamDirty: git(['status', '--porcelain']).split('\n').filter(Boolean).map((l) => l.slice(0, 60)),
-    env: { ELECTRON: 'true', VITE_FOLIA_FIXTURE: fixtureMode, VITE_FOLIA_IOS_LAYOUT: iosLayout, VITE_FOLIA_IOS_AUDIO: iosAudio },
+    env: buildEnv,
     sonnetRef: SONNET_SHA,
     webFiles: fileCount,
     webBytes: bytes,

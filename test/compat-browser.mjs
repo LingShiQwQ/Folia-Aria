@@ -26,6 +26,10 @@ try {
     } });
     await context.route('**/*', async route => {
         const url = new URL(route.request().url());
+        if (url.hostname === 'y.gtimg.cn' && url.pathname.endsWith('album.jpg')) {
+            return route.fulfill({ contentType: 'image/svg+xml', headers: { 'Access-Control-Allow-Origin': '*' },
+                body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="#346"/></svg>' });
+        }
         if (url.hostname === 'api.amll.dev') {
             const request = url.pathname.endsWith('/search') ? url.searchParams.get('musicName') ?? url.searchParams.get('q') ?? '' : '';
             const fail = request.includes('folia-failure');
@@ -173,6 +177,17 @@ try {
                     get: async ({ url }) => {
                         const { pathname, searchParams } = new URL(url);
                         const ok = data => ({ status: 200, headers: {}, data: { code: 200, ...data } });
+                        if (pathname === '/soso/fcgi-bin/client_search_cp') {
+                            const list = searchParams.get('w') === 'QQ Fixture' ? [{
+                                songid: 42, songmid: 'qq-fixture', songname: 'QQ Fixture', interval: 24,
+                                singer: [{ id: 8, name: 'QQ Artist' }], albummid: 'album', albumname: 'QQ Album',
+                            }] : [];
+                            return ok({ code: 0, data: { song: { list } } });
+                        }
+                        if (pathname === '/music/photo_new/T002R500x500M000album.jpg') {
+                            const data = document.createElement('canvas').toDataURL('image/jpeg').split(',')[1];
+                            return { status: 200, headers: { 'Content-Type': 'image/jpeg' }, data };
+                        }
                         if (pathname === '/api/cloudsearch/pc') {
                             if (searchParams.get('s') === '十年 Eason Chan') throw new Error('CloudSearch offline');
                             const song = (id, name, artist) => ({
@@ -202,6 +217,7 @@ try {
                     },
                 },
                 FoliaLocal: {
+                    searchMatchMetadata: async () => ({ tracks: [] }),
                     importFixture: async () => picked(),
                     pickAudio: async () => picked(),
                     writeMatch: async item => {
@@ -291,6 +307,11 @@ try {
     const page = await context.newPage();
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => {
+        if (message.text().startsWith('[Folium:more-progress-buttons]') && message.text().includes(' mount:')) {
+            errors.push(message.text());
+        }
+    });
     await page.goto(base);
     await page.waitForFunction(() => window.__clients.length >= 3);
     assert.deepEqual(await page.evaluate(() => window.__clients),
@@ -298,6 +319,8 @@ try {
     assert.equal(await page.evaluate(() => Boolean(window.electron)), false);
     await page.waitForFunction(() => window.__foliaIosPlayLocal && document.querySelector('#debug-import'));
     await page.waitForFunction(() => window.__ready.includes('mounted'));
+    await page.locator('[data-folium-entry="more-progress-buttons:like"] button').first().waitFor({ state: 'attached' });
+    assert.deepEqual(errors, []);
     await page.locator('#debug-import').click();
     await page.waitForFunction(() => document.querySelector('#debug-op-import')?.textContent.includes('2 首'));
     if (!forceWeb) await page.evaluate(() => window.__mockNativeAudio.defer());
@@ -441,9 +464,22 @@ try {
     await page.setViewportSize({ width: 430, height: 932 });
     console.log('Landscape stage spans the viewport and back control clears the simulated inset');
 
+    const readFixtureSong = () => page.evaluate(async () => {
+        const request = indexedDB.open('KineticPlayerDB');
+        const database = await new Promise((resolve,reject) => {
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+        const song = database.transaction('local_music').objectStore('local_music').get('m2-0');
+        return new Promise((resolve,reject) => {
+            song.onsuccess = () => { database.close(); resolve(song.result); };
+            song.onerror = () => reject(song.error);
+        });
+    });
+    const original = await readFixtureSong();
     await page.getByRole('button', {name:'展开歌曲卡片'}).click();
     await page.getByRole('button', {name:'本地', exact:true}).click();
-    await page.getByRole('button', {name:'在线匹配', exact:true}).click();
+    await page.getByRole('button', {name:'匹配歌词', exact:true}).click();
     const lyrics = page.locator('[data-ios-match="lyrics"]');
     const heading = lyrics.locator('h2').first();
     await heading.waitFor({state:'visible'});
@@ -499,10 +535,10 @@ try {
     await page.getByRole('button',{name:'重试 LRC 歌词'}).click();
     await page.getByText('LRC 歌词 · 已导出', {exact:true}).waitFor();
     const writes = await page.evaluate(() => window.__matchWrites.slice());
-    assert.deepEqual(writes.map(item => item.part), netease
-        ? ['metadata','lyrics','cover','lyrics'] : ['metadata','lyrics','lyrics']);
+    // Major keeps an untouched cover when applying lyrics, even for a platform with metadata.
+    assert.deepEqual(writes.map(item => item.part), ['metadata','lyrics','lyrics']);
+    assert.equal(JSON.parse(writes[0].metadata).title, original.title);
     if (netease) {
-        assert.equal(writes[2].removeCover, true);
         assert.match(writes.at(-1).lyrics, /NetEase fixture/);
         assert.match(writes.at(-1).lyrics, /第二句译文/);
         assert.match(writes.at(-1).lyrics, /di er ju/);
@@ -512,6 +548,34 @@ try {
     assert.equal(await query.count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.style.overflow), '');
     console.log(netease ? 'NetEase search, preview and LRC retry passed' : 'AMLL preview and LRC retry passed');
+
+    if (netease) {
+        await page.setViewportSize({ width: 430, height: 932 });
+        await page.getByRole('button', { name: '展开歌曲卡片' }).click();
+        await page.getByRole('button', { name: '本地', exact: true }).click();
+        await page.getByRole('button', { name: '匹配元数据', exact: true }).click();
+        const metadata = page.locator('[data-ios-match="metadata"]');
+        await metadata.getByRole('button', { name: 'QQ 音乐' }).click();
+        await metadata.getByRole('textbox').fill('QQ Fixture');
+        await metadata.getByRole('button', { name: '搜索', exact: true }).click();
+        await metadata.locator('[data-match-scroll] button').filter({ hasText: 'QQ Artist' }).click();
+        await metadata.locator('[data-match-preview]').getByText('QQ Album', { exact: true }).waitFor();
+        await metadata.getByRole('switch', { name: /使用在线封面/ }).click();
+        await metadata.locator('[data-match-preview] img').evaluate(image => image.decode());
+        await metadata.locator('[data-match-apply]').click();
+        await metadata.waitFor({ state: 'hidden' });
+        await page.getByText('封面 · 已导出', { exact: true }).waitFor();
+        const updated = await page.evaluate(offset => window.__matchWrites.slice(offset), writes.length);
+        assert.deepEqual(updated.map(item => item.part), ['metadata', 'lyrics', 'cover']);
+        const exported = JSON.parse(updated[0].metadata);
+        assert.equal(exported.onlineMetadata.source, 'qq');
+        assert.equal(exported.onlineMetadata.songId, 'qq-fixture');
+        assert.equal(exported.title, 'QQ Fixture');
+        assert.equal(updated[1].lyrics, writes.at(-1).lyrics);
+        assert.ok(updated[2].cover && updated[2].ext === 'jpg');
+        assert.equal(await page.evaluate(() => window.__mockNativeAudio.calls.filter(row => row[0] === 'load').length), loadsBefore);
+        console.log('QQ metadata and cover exported while preserving lyrics and native playback');
+    }
 
     const goal = await page.evaluate(() => {
         const mock = window.__mockNativeAudio;
@@ -529,27 +593,17 @@ try {
         method === 'load' && options.adoptGeneration === undefined).length), 1);
     console.log('Background queue advance adopted without reloading audio');
 
-    const persistedLyrics = () => page.evaluate(async () => {
-        const request = indexedDB.open('KineticPlayerDB');
-        const database = await new Promise((resolve,reject) => {
-            request.onsuccess = () => resolve(request.result);
-            request.onerror = () => reject(request.error);
-        });
-        const song = database.transaction('local_music').objectStore('local_music').get('m2-0');
-        return new Promise((resolve,reject) => {
-            song.onsuccess = () => { database.close(); resolve(song.result); };
-            song.onerror = () => reject(song.error);
-        });
-    });
     await page.setViewportSize({width:430,height:932});
     await page.evaluate(() => localStorage.setItem('subtitle_overlay_layout', 'translation'));
     await page.reload();
     await page.waitForFunction(() => !!window.__foliaIosPlayLocal);
     assert.equal(await page.evaluate(() => localStorage.getItem('subtitle_overlay_layout')), 'translation');
-    const saved = await persistedLyrics();
+    const saved = await readFixtureSong();
     assert.equal(saved.matchedLyricsSource, netease ? 'netease' : 'amll');
     assert.ok(saved.matchedLyrics.lines.length);
     if (netease) {
+        assert.equal(saved.title, 'QQ Fixture');
+        assert.equal(saved.useOnlineCover, true);
         const second = saved.matchedLyrics.lines.find(line => line.fullText === '第二句');
         assert.equal(second?.translation, '第二句译文');
         assert.equal(second?.romanization, 'di er ju');

@@ -15,7 +15,7 @@ try {
         Object.assign(localStorage, {
             library_suite: 'bravais', library_suite_prompt_seen: 'true', playback_entry_view_chosen: 'true',
             playback_entry_view: 'player', open_player_on_launch: 'false', folia_local_folder_access_checked: 'true',
-            folia_last_seen_guide_version: '0.8.2', folia_last_seen_ponder_onboarding_version: '0.8.2',
+            folia_last_seen_guide_version: '0.8.5', folia_last_seen_ponder_onboarding_version: '0.8.5',
         });
         const tracks = Array.from({ length: 25 }, (_, index) => {
             const title = 'Track ' + String(index).padStart(2, '0');

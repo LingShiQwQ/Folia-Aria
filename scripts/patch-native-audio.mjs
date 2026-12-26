@@ -163,8 +163,8 @@ export const usePlaybackStore = create`);
     replace(restore, '        const audio = onHifi ? await loadLocalSongHifiSource(songToRestore) : await loadLocalSongAudio(songToRestore);',
         `        const nativeRef = iosNativeAudioRef(songToRestore);
         const audio = nativeRef ? { localSong: songToRestore } : onHifi ? await loadLocalSongHifiSource(songToRestore) : await loadLocalSongAudio(songToRestore);`);
-    replace(restore, '        }), catalog);\n        replaceShownSong(song, restoredSong);',
-        `        }), catalog);
+    replace(restore, '        }), withLocalAlbumCovers(catalog, songs));\n        replaceShownSong(song, restoredSong);',
+        `        }), albumSongs ? withLocalAlbumCovers(catalog, albumSongs) : catalog);
         if (nativeRef && getPlaybackSongKey(song) === getPlaybackSongKey(restoredSong)) {
             restoredSong.iosQueueItemId = iosQueueItemId ?? song.iosQueueItemId;
         }
@@ -189,10 +189,19 @@ export const usePlaybackStore = create`);
         if (!songToRestore) {
             songToRestore = songs.find(candidate =>`, `        if (localSongId) songToRestore = await getLocalSong(localSongId);
         if (overtaken()) return 'stale';
+        let songs: LocalSong[] | undefined;
         if (!songToRestore) {
-            const songs = await getLocalSongs();
+            songs = await getLocalSongs();
             if (overtaken()) return 'stale';
             songToRestore = songs.find(candidate =>`);
+    // Only songs without their own cover need the album lookup over the whole library.
+    replace(restore, '        const [catalog] = await Promise.all([getLocalLibraryCatalogSnapshot(), localCollectionCovers.hydrate()]);',
+        `        const needsAlbumCover = !localCoverUrl && !(songToRestore.useOnlineCover && songToRestore.onlineMetadata?.coverUrl);
+        const [catalog, albumSongs] = await Promise.all([
+            getLocalLibraryCatalogSnapshot(),
+            needsAlbumCover ? songs ?? getLocalSongs() : undefined,
+            localCollectionCovers.hydrate(),
+        ]);`);
     // Older iOS imports may have no catalog rows yet. Share the in-flight
     // repair across Home, the catalog hook and session restore, including errors.
     replace('src/services/localLibraryImportCatalog.ts',
@@ -204,24 +213,11 @@ export const ensureLocalLibraryInitialized = (): Promise<void> => {
 
 const initializeCatalog = async (): Promise<void> => {`);
     const session = root + 'restore/useSessionRestoreController.ts';
-    // Both paths rebuild a mixed queue one local row at a time. Building the
-    // artist/album maps inside that loop indexed the whole library per row.
-    replace(adapters, '    const catalogIndex = catalog\n        ? buildLocalLibraryIndex(catalog.entities, catalog.assignments)\n        : undefined;',
-        '    const catalogIndex = preparedIndex ?? (catalog ? buildLocalLibraryIndex(catalog.entities, catalog.assignments) : undefined);');
-    replace(adapters, '    coverSize: number = QUEUE_COVER_SIZE,\n): UnifiedSong[] {',
-        '    coverSize: number = QUEUE_COVER_SIZE,\n    preparedIndex?: LocalLibraryIndex,\n): UnifiedSong[] {');
-    for (const [file, rows] of [[local, 'songs'], [session, 'localSongs']]) {
-        const anchor = `const songsById = new Map(${rows}.map(song => [song.id, song]));`;
-        replace(file, anchor, anchor + '\n' + (file === local ? '        ' : '                    ') +
-            'const catalogIndex = buildLocalLibraryIndex(catalog.entities, catalog.assignments);');
-        replace(file, "from '../../../../services/playbackAdapters';",
-            "from '../../../../services/playbackAdapters';\nimport { buildLocalLibraryIndex } from '../../../../utils/localLibraryIndex';");
-    }
-    replace(local, 'buildLocalQueue([localSong], undefined, catalog)[0]',
-        'buildLocalQueue([localSong], undefined, catalog, undefined, catalogIndex)[0]');
-    replace(session, '                        return buildLocalQueue([localSong], undefined, catalog)[0] || null;',
-        `                        const rebuilt = buildLocalQueue([localSong], undefined, catalog, undefined, catalogIndex)[0];
-                        return rebuilt && cached.iosQueueItemId ? { ...rebuilt, iosQueueItemId: cached.iosQueueItemId } : rebuilt ?? null;`);
+    // Major indexes the catalog once per rebuild. Keep duplicate queue entries distinct.
+    replace(session, 'import { buildLocalPlaybackSong }', 'import { buildLocalPlaybackSong, buildLocalQueue }');
+    replace(session, '                        return buildLocalPlaybackSong(localSong, catalog, catalogIndex);',
+        `                        const rebuilt = buildLocalPlaybackSong(localSong, catalog, catalogIndex);
+                        return cached.iosQueueItemId ? { ...rebuilt, iosQueueItemId: cached.iosQueueItemId } : rebuilt;`);
     const cache = root + 'persistPlaybackCache.ts';
     imports(cache, "import type { SongResult, UnifiedSong } from '../../../types';",
         'usePlaybackStore', '../../../stores/usePlaybackStore');

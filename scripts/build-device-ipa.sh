@@ -25,7 +25,7 @@ trap 'rm -rf "$work"' EXIT
 
 export FOLIA_WEB_REF="$work/folia-web-reference"
 git init -q "$FOLIA_WEB_REF"
-git -C "$FOLIA_WEB_REF" fetch --depth 1 https://github.com/chthollyphile/folia-major.git a82d000d077e4731427bff895db5dc6b3c3c8c7b
+git -C "$FOLIA_WEB_REF" fetch --depth 1 https://github.com/chthollyphile/folia-major.git 5e539b7f8655045241d56353c8cdf1b748be712b
 git -C "$FOLIA_WEB_REF" checkout -q --detach FETCH_HEAD
 npm ci
 (cd "$FOLIA_WEB_REF" && npm ci)
