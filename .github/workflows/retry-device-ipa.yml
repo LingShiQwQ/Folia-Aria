@@ -1,0 +1,39 @@
+name: Retry unassigned IPA build
+on:
+  workflow_run:
+    workflows: [Build unsigned device IPA]
+    types: [completed]
+permissions:
+  actions: write
+  checks: read
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt == 1 &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/device-ipa.yml'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # 只读 GitHub 元数据，不检出触发分支，也不执行构建产物。
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            const run = { ...context.repo, run_id: context.payload.workflow_run.id }
+            const { data } = await github.rest.actions.listJobsForWorkflowRun(run)
+            const [job] = data.jobs
+            if (data.total_count !== 1 || job.name !== 'device-sonnet' ||
+                job.run_attempt !== 1 || job.runner_id || job.steps?.length ||
+                !['cancelled', 'failure'].includes(job.conclusion)) return
+
+            const { data: notes } = await github.rest.checks.listAnnotations({
+              ...context.repo, check_run_id: job.id
+            })
+            if (!notes.some(note => note.message.includes('The job was not acquired by Runner'))) return
+
+            // 用户可能已经手动重跑，避免对新一轮任务再发请求。
+            const { data: latest } = await github.rest.actions.getWorkflowRun(run)
+            if (latest.run_attempt !== 1 || latest.conclusion !== 'failure') return
+            await github.rest.actions.reRunWorkflow(run)
+            core.notice(`未分配到 macOS 机器，已切换到 Apple Silicon 重跑 ${latest.html_url}`)

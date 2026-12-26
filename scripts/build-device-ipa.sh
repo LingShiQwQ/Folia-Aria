@@ -36,6 +36,10 @@ VITE_FOLIA_FIXTURE=0 FOLIA_IOS_LAYOUT="$ios_layout" FOLIA_IOS_AUDIO="$ios_audio"
 node scripts/ios-add-native.mjs
 node scripts/ios-add-tests.mjs
 
+if [[ "${FOLIA_RUN_SCAN_TESTS:-0}" == 1 ]]; then
+  bash scripts/test-device-ipa.sh "$work/build-scan"
+fi
+
 # 构建号覆盖只在给了 FOLIA_IPA_BUILD 时生效；macOS 自带 bash 3.2，空数组要这样展开。
 build_version=()
 [[ -n "$ipa_build" ]] && build_version=("CURRENT_PROJECT_VERSION=$ipa_build")
