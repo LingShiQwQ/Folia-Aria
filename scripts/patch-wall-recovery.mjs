@@ -11,20 +11,40 @@ export function patchWallRecovery(replace) {
     replace(sora, "import * as twgl from 'twgl.js';", "import * as twgl from 'twgl.js';\nimport { wallPressure } from '../../../../services/iosWallPower';");
     replace(sora, '      twgl.resizeCanvasToDisplaySize(canvas);',
         '      twgl.resizeCanvasToDisplaySize(canvas, wallPressure() >= 2 ? 0.65 : 1);');
-    // Restoring the player must not construct a temporary library wall.
+    // Neither playback surface needs a temporary library or a second lyric scene.
     const store = 'src/stores/useAppViewStore.ts';
     replace(store, "import { create } from 'zustand';",
-        "import { create } from 'zustand';\nimport { retryBlocked, startInPlayer } from '../services/iosWallRecovery';");
-    replace(store, "    view: 'home',", "    view: startInPlayer ? 'player' : 'home',");
+        "import { create } from 'zustand';\nimport { retryBlocked, recoveryView } from '../services/iosWallRecovery';");
+    replace(store, "    view: 'home',", "    view: recoveryView ?? 'home',");
     replace(store, '    isPanelOpen: false,', '    isPanelOpen: retryBlocked,');
     replace(store, "    panelTab: 'controls',", "    panelTab: retryBlocked ? 'queue' : 'controls',");
     replace('src/App.tsx', "import { useAppViewStore } from './stores/useAppViewStore';",
         `import { useAppViewStore } from './stores/useAppViewStore';
 import { isIosPlatform } from './services/iosRuntime';
+import { useLibraryWallLookStore } from './stores/useLibraryWallLookStore';
 import { traceIosLifecycle } from './services/iosLocalMusic';
 import { retryBlocked } from './services/iosWallRecovery';`);
-    // Release Bravais in the same commit that presents the player. Keep
-    // explicit wall handoffs and cover flights under their own controllers.
+    // A cross-fade still keeps both walls alive. On iOS leave one wall before
+    // constructing the other. Collection cover flights have their own owner.
+    const director = 'src/components/app/presentation/wallHandoffDirector.ts';
+    replace(director, "import { useEffect } from 'react';",
+        "import { useEffect } from 'react';\nimport { isIosPlatform } from '../../../services/iosRuntime';");
+    replace(director, '        const unsubscribe = useAppViewStore.subscribe(',
+        '        if (isIosPlatform()) return;\n        const unsubscribe = useAppViewStore.subscribe(');
+    replace('src/App.tsx', '        currentView,\n        focusedPlaylistIndex,',
+        '        currentView,\n        waitingForLattice,\n        focusedPlaylistIndex,');
+    replace('src/App.tsx', '            <AnimatePresence\n                initial={false}', `            {waitingForLattice && currentView === 'lattice' && (
+                <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4">
+                    <span role="status">{t('playlist.loading')}</span>
+                    <button className="rounded-full border px-5 py-3" onClick={navigateToHome}>{t('wallTools.goHome')}</button>
+                </div>
+            )}
+            <AnimatePresence
+                initial={false}`);
+    replace('src/App.tsx', '                onExitComplete={wallExitCompleted}',
+        '                key={releaseLattice ? "released" : "wall"}\n                onExitComplete={wallExitCompleted}');
+    replace('src/App.tsx', "{(currentView === 'lattice' || wallHandoff.keepsLattice) && (",
+        "{((currentView === 'lattice' && !waitingForLattice) || wallHandoff.keepsLattice) && (");
     replace('src/App.tsx', "currentView === 'home' || currentView === 'player' || wallHandoff.keepsHome",
         "currentView === 'home' || (currentView === 'player' && !releaseLibrary) || wallHandoff.keepsHome");
     replace('src/App.tsx', 'const shouldMountVisualizer = shouldMountPlayerVisualizer({',
@@ -34,7 +54,21 @@ import { retryBlocked } from './services/iosWallRecovery';`);
         if (protectingQueue && !recoveryPanel) setProtectingQueue(false);
     }, [protectingQueue, recoveryPanel]);
     const releaseLibrary = recoveryPanel || (isIosPlatform() && isWallLibrarySuite(activeLibrarySuiteId));
-    const shouldMountVisualizer = !recoveryPanel && shouldMountPlayerVisualizer({`);
+    const flyingToPage = useAppViewStore(state => state.isLatticeLeftForPage);
+    // Replacing AnimatePresence skips its 620 ms exit and its completion callback.
+    const releaseLattice = isIosPlatform() && !flyingToPage &&
+        (currentView === 'player' || (currentView === 'home' && releaseLibrary));
+    useEffect(() => {
+        if (releaseLattice && !visualizerAroundWall.hasWallLeft) wallExitCompleted();
+    }, [releaseLattice, visualizerAroundWall.hasWallLeft]);
+    // The default solid Bravais wall only exposes a narrow transparent seam.
+    // Preserve user-selected windows, background lyrics and blur, and the
+    // full scene behind panels opened by the user.
+    const simpleWall = useLibraryWallLookStore(state =>
+        state.look === 'solid' && !state.backdropLyrics && !state.backdropBlur);
+    const staticSeam = isIosPlatform() && isWallLibrarySuite(activeLibrarySuiteId)
+        && shouldRevealHomeSurface && simpleWall;
+    const shouldMountVisualizer = !staticSeam && !recoveryPanel && shouldMountPlayerVisualizer({`);
     replace('src/App.tsx', '        handoffKeepsVisualizer: wallHandoff.keepsVisualizer,\n    });',
         `        handoffKeepsVisualizer: wallHandoff.keepsVisualizer,
     });
@@ -45,13 +79,20 @@ import { retryBlocked } from './services/iosWallRecovery';`);
         }
     }, [currentView, activePanelTab, recoveryPanel, shouldMountVisualizer]);`);
     replace('src/App.tsx', '                data-testid="player-visual-surface"',
-        '                data-testid="player-visual-surface"\n                data-ios-recovery-panel={recoveryPanel || undefined}');
+        '                data-testid="player-visual-surface"\n                data-ios-static-seam={staticSeam || undefined}\n                data-ios-recovery-panel={recoveryPanel || undefined}');
     const nav = 'src/hooks/useAppNavigation.ts';
-    replace(nav, "import { isIosNativeRuntime, traceIosLifecycle }", `import { armVisit, playbackRestored, recordRoute, recovering, restoredVisit, retryBlocked, startInPlayer } from '../services/iosWallRecovery';
+    replace(nav, "import { isIosNativeRuntime, traceIosLifecycle }", `import { armVisit, playbackRestored, recordRoute, recovering, recoveryView, restoredVisit, retryBlocked } from '../services/iosWallRecovery';
 import { isIosNativeRuntime, traceIosLifecycle }`);
     replace(nav, '        localStorage.setItem(LAST_APP_VIEW_KEY, state.view);',
         '        recordRoute(state);\n        localStorage.setItem(LAST_APP_VIEW_KEY, state.view);');
-    replace(nav, '        const initialView = getStartupView();', `        const initialView = startInPlayer ? 'player' : recovering ? 'home' : getStartupView();`);
+    replace(nav, '    const [historyJournal] = useState(createNavigationHistoryJournal);', `    const [historyJournal] = useState(createNavigationHistoryJournal);
+    const [waitingForLattice, setWaitingForLattice] = useState(recoveryView === 'lattice');
+    useEffect(() => {
+        if (waitingForLattice && currentView !== 'lattice') setWaitingForLattice(false);
+    }, [waitingForLattice, currentView]);`);
+    replace(nav, '        currentView,\n        focusedPlaylistIndex,',
+        '        currentView,\n        waitingForLattice,\n        focusedPlaylistIndex,');
+    replace(nav, '        const initialView = getStartupView();', '        const initialView = recoveryView ?? getStartupView();');
     replace(nav, "if (initialView === 'player' && isStartupLatticeDeferred(startupOptions))",
         "if (!recovering && initialView === 'player' && isStartupLatticeDeferred(startupOptions))");
     replace(nav, '        historyJournal.reset(initialState);\n        restoreHistoryState(initialState);',
@@ -74,10 +115,15 @@ import { isIosNativeRuntime, traceIosLifecycle }`);
             armVisit();
             void playbackRestored.then(async () => {
                 if (!stillHere()) return;
-                const collection = visit.id ? await import('../services/iosRestoreCollection')
-                    .then(m => m.restoreCollection(visit.id!, visit.kind)) : null;
+                if (visit.view === 'lattice' && !usePlaybackStore.getState().playQueue.length) {
+                    fallback();
+                    return;
+                }
+                const destination = visit.back ?? visit;
+                const collection = destination.id ? await import('../services/iosRestoreCollection')
+                    .then(m => m.restoreCollection(destination.id!, destination.kind)).catch(() => null) : null;
                 if (!stillHere()) return;
-                if ((visit.id && !collection) || (visit.view === 'lattice' && !usePlaybackStore.getState().playQueue.length)) {
+                if (visit.id && !collection) {
                     fallback();
                     return;
                 }
@@ -85,7 +131,8 @@ import { isIosNativeRuntime, traceIosLifecycle }`);
                 // Rebuild Back without rendering Home or its covers on the way.
                 const context = collection ? { origin: 'home' as const, stack: [collection] } : null;
                 const homeHash = collection ? collectionHashPath(collection) : '#home';
-                if (visit.view === 'player') {
+                if (visit.view === 'lattice') armVisit();
+                if (visit.view !== 'home') {
                     const back = buildHistoryState('home', null, context);
                     history.replaceState(back, '', homeHash);
                     historyJournal.reset(back);
@@ -93,9 +140,11 @@ import { isIosNativeRuntime, traceIosLifecycle }`);
                 pushNavigationState({
                     view: visit.view, replace: visit.view === 'home' && !collection,
                     hash: visit.view === 'home' ? homeHash : '#' + visit.view,
-                    collection: context,
+                    collection: visit.back ? null : context,
                 });
-            }).catch(fallback);
+            }).catch(fallback).finally(() => {
+                if (live) setWaitingForLattice(false);
+            });
         }`);
     replace(nav, '            cancelDeferredLattice();\n            finishCollectionTraversal();',
         '            live = false;\n            cancelDeferredLattice();\n            finishCollectionTraversal();');
@@ -142,7 +191,10 @@ import { useFoliaHexViewport } from '../shared/useFoliaHexViewport';`);
     replace(wall, '        cameraWatchRef.current(next);', `        cameraWatchRef.current(next);
         saveCamera('lattice', { x: (viewportRef.current.width / 2 - next.x) / next.scale,
             y: (viewportRef.current.height / 2 - next.y) / next.scale, scale: next.scale, expanded: selectedId.current });`);
-    replace(wall, '        if (measured) setOpened(true);', `        if (measured) setOpened(true);
+    replace(wall, '        if (measured) setOpened(true);', `        if (measured) {
+            if (openInPlace) setBounds(getWorldBounds(cameraRef.current, viewportRef.current));
+            setOpened(true);
+        }
         if (!measured || !tiles.length || sections) return;
         const saved = takeCamera('lattice');
         if (!saved) return;
@@ -154,7 +206,8 @@ import { useFoliaHexViewport } from '../shared/useFoliaHexViewport';`);
         setActivePoster(instance ? { instance, tile: tiles[index] } : null);
         setFocused(instance);
         applyCamera({ x: viewportRef.current.width / 2 - saved.x * scale,
-            y: viewportRef.current.height / 2 - saved.y * scale, scale }, true);`);
+            y: viewportRef.current.height / 2 - saved.y * scale, scale }, true);
+        setBounds(getWorldBounds(cameraRef.current, viewportRef.current));`);
     replace(wall, '    const grownId = activePoster?.tile.id ?? null;', `    const grownId = activePoster?.tile.id ?? null;
     useEffect(() => {
         if (measured && !sections) saveCamera('lattice', { ...getViewportCenter(),

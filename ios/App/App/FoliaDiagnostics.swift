@@ -4,7 +4,7 @@ import Foundation
 /// events belong here, never the player clock, cover requests or console dump.
 enum FoliaDiagnostics {
     private static let queue = DispatchQueue(label: "Folia.diagnostics", qos: .utility)
-    private static let files = FoliaDiagnosticFiles(directory: FileManager.default
+    private static let log = FoliaDiagnosticLog(directory: FileManager.default
         .urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Diagnostics"))
     private static let clock: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
@@ -18,7 +18,7 @@ enum FoliaDiagnostics {
         let time = Date()
         queue.async {
             do {
-                try files.append("\(clock.string(from: time)) pid=\(pid) \(event)")
+                try log.append("\(clock.string(from: time)) pid=\(pid) \(event)")
             } catch {
                 NSLog("[folia-lifecycle] log write failed: %ld", (error as NSError).code)
             }
@@ -39,7 +39,7 @@ enum FoliaDiagnostics {
               parts[1].range(of: #"^(document|app|folder|bravais|playback|player):[a-z-]+$"#,
                              options: .regularExpression) != nil else { return nil }
         let fields = parts.dropFirst(2).filter { field in
-            field.range(of: #"^(click|generation|queue|tracks|failures|imported|added|updated|tiles|position|index|collections|line|column)=-?[0-9]+(\.[0-9]+)?$"#, options: .regularExpression) != nil ||
+            field.range(of: #"^(click|generation|queue|tracks|failures|imported|added|updated|tiles|position|index|collections|line|column|count)=-?[0-9]+(\.[0-9]+)?$"#, options: .regularExpression) != nil ||
             field.range(of: #"^(state|view|reason|tab|kind)=[a-zA-Z-]{1,32}$"#, options: .regularExpression) != nil ||
             field.range(of: #"^(backdrop|collection|hasSource|recovery|open|visible)=(true|false)$"#, options: .regularExpression) != nil
         }
@@ -48,9 +48,46 @@ enum FoliaDiagnostics {
 
     static func snapshot(_ completion: @escaping (Result<Data, Error>) -> Void) {
         queue.async {
-            let result = Result { try files.snapshot() }
+            let result = Result { try log.snapshot() }
             DispatchQueue.main.async { completion(result) }
         }
+    }
+}
+
+/// Confined to FoliaDiagnostics.queue. Keep a short backlog across WebKit
+/// reloads when Documents is temporarily unavailable, including the event
+/// that first failed. Retry on the next event or when opening the preview.
+final class FoliaDiagnosticLog {
+    private let files: FoliaDiagnosticFiles
+    private var pending: [String] = []
+
+    init(directory: URL) {
+        files = FoliaDiagnosticFiles(directory: directory)
+    }
+
+    func append(_ line: String) throws {
+        pending.append(line)
+        if pending.count > 120 { pending.removeFirst() }
+        try flush()
+    }
+
+    private func flush() throws {
+        while let line = pending.first {
+            try files.append(line)
+            pending.removeFirst()
+        }
+    }
+
+    func snapshot() throws -> Data {
+        do {
+            try flush()
+        } catch {
+            var data = (try? files.snapshot()) ?? Data()
+            data.append(contentsOf: "diagnostics:unsaved count=\(pending.count) code=\((error as NSError).code)\n".utf8)
+            for line in pending { data.append(contentsOf: (line + "\n").utf8) }
+            return data
+        }
+        return try files.snapshot()
     }
 }
 

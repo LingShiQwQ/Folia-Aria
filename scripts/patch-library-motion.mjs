@@ -10,7 +10,16 @@ export function patchLibraryMotion(replace, block) {
     const lattice = 'src/components/app/lattice/';
     const poster = lattice + 'LatticePoster.tsx';
     const wall = lattice + 'PosterWall.tsx';
-    replace(wall, "import { EXPANSION_SPAN } from '../../wall/blockTemplates';", '// Artwork uses the original slot.');
+    replace(wall, "import { EXPANSION_SPAN } from '../../wall/blockTemplates';",
+        "import { isIosPlatform } from '../../../services/iosRuntime';");
+    // Keep room for pointer pan's 180-unit recull margin. Delay the first
+    // batch until the focus effect has moved the camera to the playing song.
+    replace(wall, 'const OVERSCAN = 500;', 'const OVERSCAN = isIosPlatform() ? 320 : 500;');
+    replace(wall, '    const [entranceDone, setEntranceDone] = useState(isReturn);\n    const [opened, setOpened] = useState(!isReturn);\n    const hasDrawnRef = useRef(!isReturn);',
+        `    const openInPlace = isReturn || (isIosPlatform() && !sections);
+    const [entranceDone, setEntranceDone] = useState(openInPlace);
+    const [opened, setOpened] = useState(!openInPlace);
+    const hasDrawnRef = useRef(!openInPlace);`);
     block(wall, '// Longest edge a card can reach', '// Where the wall', '');
     replace(wall, 'expandedSize={EXPANDED_SIZE}', 'slotEdge={Math.max(instance.width, instance.height)}');
     replace(poster, "import { prewarmWallPosterArtwork, useWallPosterArtwork } from '../../wall/useWallPosterArtwork';",
@@ -18,10 +27,32 @@ export function patchLibraryMotion(replace, block) {
     block(poster, '    /** World-space edge of the gear', '    /** Seconds this poster', '    slotEdge: number;\n');
     replace(poster, '    expandedSize,', '    slotEdge,');
     block(poster, '    // The artwork only has to cover', '    // Hover and press', `    const coverUrl = useIosWallArtwork(tile.coverUrl, slotEdge * pixelScale,
-        expanded && expansionSettled, chrome.articleRef);
+        expanded && expansionSettled, chrome.articleRef, 0, 112);
 `);
     block(poster, '    // Deliberately not on hover:', '    // Frozen at mount:', '');
     replace(poster, 'warmLyrics(); warmExpandedArtwork(); chrome.', 'warmLyrics(); /* no speculative decode */ chrome.');
+
+    // A zoomed-out card used the full 2x offscreen buffer plus multisampling
+    // and kept the WebGL renderer parked for 2s even after leaving Lattice.
+    const lyrics = lattice + 'lyrics/';
+    const runtime = lyrics + 'createLatticeLyricRuntime.ts';
+    const canvas = lyrics + 'useLatticeLyricCanvas.ts';
+    replace(runtime, "import { cubicBezier } from 'framer-motion';",
+        "import { cubicBezier } from 'framer-motion';\nimport { isIosPlatform } from '../../../../services/iosRuntime';");
+    replace(runtime, '    Math.min(2, Math.max(1, Number.isFinite(devicePixelRatio)',
+        '    Math.min(isIosPlatform() ? 1.5 : 2, Math.max(1, Number.isFinite(devicePixelRatio)');
+    replace(runtime, "preference: 'webgl', backgroundAlpha: 0, antialias: true,",
+        "preference: 'webgl', backgroundAlpha: 0, antialias: !isIosPlatform(),");
+    replace(canvas, "import { useDevicePixelRatio } from '../../../../hooks/useMediaQuery';",
+        `import { useDevicePixelRatio } from '../../../../hooks/useMediaQuery';
+import { useAppViewStore } from '../../../../stores/useAppViewStore';
+import { useWallPressure, wallPressure } from '../../../../services/iosWallPower';`);
+    replace(canvas, '    const devicePixelRatio = useDevicePixelRatio();',
+        '    const screenRatio = useDevicePixelRatio();\n    const devicePixelRatio = useWallPressure() >= 2 ? 1 : screenRatio;');
+    replace(canvas, 'if (released && runtimeRef.current === released) parkRuntime(initial.currentTime, released);',
+        `if (released && runtimeRef.current === released && useAppViewStore.getState().view === 'lattice' && wallPressure() < 2) {
+                parkRuntime(initial.currentTime, released);
+            }`);
 
     // Both halves of the wall already have a camera transform. Reuse its
     // raster scale instead of forcing a separate 3D layer for every tile.
@@ -31,6 +62,10 @@ export function patchLibraryMotion(replace, block) {
     replace(tile, '    pixelScale,', '    pixelScale,\n    slotPixels,');
     replace(bravais + 'BravaisWall.tsx', 'pixelScale={pixelScale}',
         'pixelScale={pixelScale}\n                slotPixels={Math.max(slot.width, slot.height) * pixelScale}');
+    // Only the old and new playing tiles need the badge change. A flipping
+    // tile can still be showing the previous item, so keep its full key.
+    replace(bravais + 'BravaisWall.tsx', '                nowPlayingKey={nowPlayingKey}',
+        '                nowPlayingKey={item?.key === nowPlayingKey || display?.flips.has(slot.key) ? nowPlayingKey : null}');
     replace(tile, `    const coverUrl = useWallPosterArtwork(
         face.seeThrough ? undefined : display?.coverUrl,
         Math.max(rect.width, rect.height) * pixelScale,

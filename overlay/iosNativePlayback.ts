@@ -56,6 +56,7 @@ interface Selection {
     pendingIntent?: object;
     bravaisClickId?: number;
     tracedSnapshot?: boolean;
+    sentQueue?: { rows: SongResult[]; mode: StageLoopMode; current: string };
 }
 
 let selected: Selection | null = null;
@@ -86,7 +87,7 @@ function publish() {
     if (selected.trackId === snapshot.trackId && selected.generation !== undefined && snapshot.generation >= selected.generation) {
         if (selected.bravaisClickId !== undefined && !selected.tracedSnapshot) {
             selected.tracedSnapshot = true;
-            traceIosLifecycle(`playback:snapshot click=${selected.bravaisClickId} track=${snapshot.trackId} generation=${snapshot.generation} state=${snapshot.state}`);
+            traceIosLifecycle(`playback:snapshot click=${selected.bravaisClickId} generation=${snapshot.generation} state=${snapshot.state}`);
         }
         selected.generation = snapshot.generation;
         selected.queueItemId = snapshot.queueItemId;
@@ -246,10 +247,10 @@ export function startIosNativeTrack(
     const { volume, isMuted } = useAudioSettingsStore.getState();
     void audio.setVolume({ volume, muted: isMuted }).catch(reportCommandError);
     if (bravaisClickId !== undefined) {
-        traceIosLifecycle(`playback:load click=${bravaisClickId} track=${track.trackId} row=${queueItemId ?? '-'} queue=${state.playQueue.length}`);
+        traceIosLifecycle(`playback:load click=${bravaisClickId} queue=${state.playQueue.length}`);
     }
     if (adoptPlayback) {
-        traceIosLifecycle(`playback:adopt track=${track.trackId} generation=${adoptGeneration} row=${queueItemId ?? '-'}`);
+        traceIosLifecycle(`playback:adopt generation=${adoptGeneration}`);
     }
     void audio.loadTrack({ ...track, position, autoplay, adoptGeneration, queueItemId }).then(snapshot => {
         if (selected !== selection) return;
@@ -363,9 +364,19 @@ export function setIosPlaybackVolume(volume: number, muted: boolean): boolean {
 export function syncIosQueue(queue: SongResult[], current: SongResult | null, loop: StageLoopMode, isFmMode: boolean): void {
     if (!hasIosNativePlayback() || !current) return;
     const mode = queueLoopMode(loop, isFmMode);
+    // The first native snapshot can replace currentSong without changing any
+    // native metadata. Avoid building and bridging the entire queue twice.
+    // Provider availability can change independently for non-local rows.
+    const selection = selected;
+    const currentId = getPlaybackSongKey(current);
+    const metadata = JSON.stringify([trackInfo(current), selection?.queueItemId]);
+    const last = selection?.sentQueue;
+    if (last?.rows === queue && last.mode === mode && last.current === metadata) return;
+    const sent = selection?.trackId === currentId && queue.every(song => song.iosAudioRef)
+        ? { rows: queue, mode, current: metadata } : undefined;
+    if (selection) selection.sentQueue = sent;
     const ids = queue.map(getPlaybackSongKey);
     const queueItems = queue.map(song => song.iosQueueItemId!);
-    const currentId = getPlaybackSongKey(current);
     const playableIds = new Set(queueItems.filter((_, index) => isQueueSongPlayable(queue[index])));
     const makeRow = (song: SongResult, index: number, queueItemId: string) => ({
         ...trackInfo(song),
@@ -376,9 +387,12 @@ export function syncIosQueue(queue: SongResult[], current: SongResult | null, lo
     const tracks = queue.map((song, index) => makeRow(ids[index] === currentId ? current : song, index, queueItems[index]));
     if (!ids.includes(currentId)) tracks.push(makeRow(current, -1, selected?.queueItemId ?? JSON.stringify(['detached', currentId])));
     if (selected?.trackId === currentId && selected.bravaisClickId !== undefined) {
-        traceIosLifecycle(`playback:queue click=${selected.bravaisClickId} track=${currentId} queue=${tracks.length}`);
+        traceIosLifecycle(`playback:queue click=${selected.bravaisClickId} queue=${tracks.length}`);
     }
-    void plugin()?.setQueue({ tracks, repeatOne: mode === 'one' }).catch(reportCommandError);
+    void plugin()?.setQueue({ tracks, repeatOne: mode === 'one' }).catch(error => {
+        if (selection && selection.sentQueue === sent) selection.sentQueue = undefined;
+        reportCommandError(error);
+    });
 }
 
 export function useIosNativeQueue(

@@ -6,6 +6,7 @@ type Grid = { focusedEntryKey?: string; focusedIndex: number; dragX: number; dra
 type Visit = {
     host: string; version: 1; view: 'home' | 'lattice' | 'player';
     id?: string; kind?: string; panel?: boolean; scroll?: number;
+    back?: { id: string; kind?: string };
     camera?: Camera; grid?: Grid; attempt?: number;
 };
 const key = 'folia.ios.visit.v1';
@@ -55,7 +56,7 @@ const saved = read();
 export const recovering = Boolean(saved);
 export const retryBlocked = recovering && recentlyAttempted();
 export const restoredVisit = retryBlocked ? undefined : saved;
-export const startInPlayer = retryBlocked || restoredVisit?.view === 'player';
+export const recoveryView = retryBlocked ? 'player' : restoredVisit?.view;
 
 export function armVisit() {
     if (!restoredVisit) return;
@@ -71,10 +72,14 @@ export function recordRoute(state: NavigationHistoryState) {
     if (!isIosPlatform()) return;
     window.clearTimeout(timer);
     const top = state.collection?.stack.at(-1);
+    // Lattice clears the collection store. Remember the local destination
+    // for Back separately, without making it the wall's active collection.
+    const back = state.view === 'lattice' && current?.view === 'home' && current.id
+        ? { id: current.id, kind: current.kind } : undefined;
     current = state.search || (top && top.source !== 'local') || state.latticeSource === 'explore'
         ? undefined : {
             version: 1, host: token, view: state.view,
-            id: top?.id, kind: top?.type,
+            id: top?.id, kind: top?.type, back,
         };
     if (armed && current && armed.view === current.view && armed.id === current.id && armed.kind === current.kind) {
         current = armed;

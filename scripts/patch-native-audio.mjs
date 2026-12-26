@@ -13,6 +13,15 @@ export function patchNativeAudio(replace) {
     replace(adapters, '        sourceRef: { kind: \'local\', mediaId: localSong.id },',
         '        sourceRef: { kind: \'local\', mediaId: localSong.id },\n        iosAudioRef: localSong.nativeAudioRef,');
 
+    // Queue edits and session restore also enter the prefetcher. AVPlayer
+    // doesn't use Web Audio's mix profiles. Reading both files through the
+    // base64 bridge and decoding them here can exhaust a recovering page.
+    const prefetch = 'src/services/prefetchService.ts';
+    imports(prefetch, "import { readCachedPlaybackLyrics } from './onlineMusic/cachedPlaybackLyrics';",
+        'nativeTransportEnabled', './iosRuntime');
+    const profile = 'const analyseForAutomix = (song: SongResult, audioUrl: string | null | undefined) => {';
+    replace(prefetch, profile, profile + '\n    if (song.iosAudioRef && nativeTransportEnabled()) return;');
+
     const store = 'src/stores/usePlaybackStore.ts';
     imports(store, "import { create } from 'zustand';", 'identifyIosQueue', '../services/iosQueueItems');
     imports(store, "import { create } from 'zustand';", 'getPlaybackSongKey', '../utils/appPlaybackGuards');
@@ -169,9 +178,49 @@ export const usePlaybackStore = create`);
             });
         } else if ('file' in audio) {`);
     replace(restore, '            setAudioSrc(audio.blobUrl);', '            setAudioSrc(blobUrl);');
+    replace(restore, 'import { getLocalSongs }', 'import { getLocalSong, getLocalSongs }');
+    replace(restore, `        const songs = await getLocalSongs();
+        if (overtaken()) return 'stale';
+
+        if (localSongId) {
+            songToRestore = songs.find(candidate => candidate.id === localSongId);
+        }
+
+        if (!songToRestore) {
+            songToRestore = songs.find(candidate =>`, `        if (localSongId) songToRestore = await getLocalSong(localSongId);
+        if (overtaken()) return 'stale';
+        if (!songToRestore) {
+            const songs = await getLocalSongs();
+            if (overtaken()) return 'stale';
+            songToRestore = songs.find(candidate =>`);
+    // Older iOS imports may have no catalog rows yet. Share the in-flight
+    // repair across Home, the catalog hook and session restore, including errors.
+    replace('src/services/localLibraryImportCatalog.ts',
+        'export const ensureLocalLibraryInitialized = async (): Promise<void> => {',
+        `let pendingInitialization: Promise<void> | undefined;
+export const ensureLocalLibraryInitialized = (): Promise<void> => {
+  return pendingInitialization ??= initializeCatalog().finally(() => { pendingInitialization = undefined; });
+};
+
+const initializeCatalog = async (): Promise<void> => {`);
     const session = root + 'restore/useSessionRestoreController.ts';
+    // Both paths rebuild a mixed queue one local row at a time. Building the
+    // artist/album maps inside that loop indexed the whole library per row.
+    replace(adapters, '    const catalogIndex = catalog\n        ? buildLocalLibraryIndex(catalog.entities, catalog.assignments)\n        : undefined;',
+        '    const catalogIndex = preparedIndex ?? (catalog ? buildLocalLibraryIndex(catalog.entities, catalog.assignments) : undefined);');
+    replace(adapters, '    coverSize: number = QUEUE_COVER_SIZE,\n): UnifiedSong[] {',
+        '    coverSize: number = QUEUE_COVER_SIZE,\n    preparedIndex?: LocalLibraryIndex,\n): UnifiedSong[] {');
+    for (const [file, rows] of [[local, 'songs'], [session, 'localSongs']]) {
+        const anchor = `const songsById = new Map(${rows}.map(song => [song.id, song]));`;
+        replace(file, anchor, anchor + '\n' + (file === local ? '        ' : '                    ') +
+            'const catalogIndex = buildLocalLibraryIndex(catalog.entities, catalog.assignments);');
+        replace(file, "from '../../../../services/playbackAdapters';",
+            "from '../../../../services/playbackAdapters';\nimport { buildLocalLibraryIndex } from '../../../../utils/localLibraryIndex';");
+    }
+    replace(local, 'buildLocalQueue([localSong], undefined, catalog)[0]',
+        'buildLocalQueue([localSong], undefined, catalog, undefined, catalogIndex)[0]');
     replace(session, '                        return buildLocalQueue([localSong], undefined, catalog)[0] || null;',
-        `                        const rebuilt = buildLocalQueue([localSong], undefined, catalog)[0];
+        `                        const rebuilt = buildLocalQueue([localSong], undefined, catalog, undefined, catalogIndex)[0];
                         return rebuilt && cached.iosQueueItemId ? { ...rebuilt, iosQueueItemId: cached.iosQueueItemId } : rebuilt ?? null;`);
     const cache = root + 'persistPlaybackCache.ts';
     imports(cache, "import type { SongResult, UnifiedSong } from '../../../types';",
@@ -189,12 +238,14 @@ export const usePlaybackStore = create`);
         'refreshIosRestoreSnapshot');
     replace(session, '                if (!lastSong) {\n                    return;\n                }', `                const native = await refreshIosRestoreSnapshot(() => askedSongKeyRef.current === null);
                 if (native === null) return;
-                if (native?.trackId) {
-                    const records = (await getLocalSongs()).filter(song => song.nativeAudioRef === native.ref);
+                const nativeSongs = native?.trackId ? await getLocalSongs() : undefined;
+                if (native?.trackId && nativeSongs) {
+                    const records = nativeSongs.filter(song => song.nativeAudioRef === native.ref);
                     const [running] = buildLocalQueue(records).filter(song => getPlaybackSongKey(song) === native.trackId);
                     if (running) lastSong = { ...running, iosQueueItemId: native.queueItemId };
                 }
                 if (!lastSong) return;`);
+    replace(session, '                        getLocalSongs(),', '                        nativeSongs ?? getLocalSongs(),');
     replace(session, '                    outcome = await restorePlaybackSourceForSong(lastSong, sourceRestoreOptions);',
         `                    outcome = await restorePlaybackSourceForSong(lastSong, {
                         ...sourceRestoreOptions,

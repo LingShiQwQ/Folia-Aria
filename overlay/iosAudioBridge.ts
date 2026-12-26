@@ -312,9 +312,9 @@ async function connectIosAudioBridge(): Promise<(() => void) | null> {
     ]);
     const stopSync = startNowPlayingSync();
     const logPlayback = (event: string) => {
-        const { currentSong, playerState } = usePlaybackStore.getState();
+        const { playerState } = usePlaybackStore.getState();
         const audio = playbackAudio();
-        traceIosLifecycle(`${event} song=${currentSong?.id ?? '-'} state=${playerState} position=${(getIosPlaybackPosition() ?? audio?.currentTime ?? 0).toFixed(2)}`);
+        traceIosLifecycle(`${event} state=${playerState} position=${(getIosPlaybackPosition() ?? audio?.currentTime ?? 0).toFixed(2)}`);
     };
     logPlayback('player:boot');
     const stopPlaybackTrace = usePlaybackStore.subscribe((next, previous) => {

@@ -6,9 +6,11 @@ const browser = await chromium.launch({ executablePath: process.env.BROWSER_PATH
 const base = 'http://127.0.0.1:5187/';
 try {
     await checkCollection('diagnostics');
+    await checkCollection('page-log');
     await checkCollection('grid');
     await checkCollection('bravais');
     await checkCollection('bravais-player');
+    await checkCollection('bravais-lattice');
     await checkCollection('lattice');
     await checkCollection('restore');
     await checkCollection('grid-keys');
@@ -31,14 +33,34 @@ async function checkCollection(suite) {
     await page.route('**/*', route => route.request().url().startsWith(base) ? route.continue() : route.abort());
     await page.addInitScript(suite => {
         localStorage.setItem('library_suite', suite.startsWith('grid') ? 'grid' : 'bravais');
+        if (suite === 'bravais') localStorage.setItem('library_wall_backdrop_lyrics', 'true');
         localStorage.setItem('playback_entry_view', suite === 'bravais-player' ? 'player' : 'lattice');
         window.details = [];
-        if (['restore', 'reject', 'timeout', 'retry', 'bravais-player'].includes(suite)) window.foliaHost = 'same-app';
-        if (suite === 'bravais-player') {
+        if (['restore', 'reject', 'timeout', 'retry', 'bravais-player', 'bravais-lattice'].includes(suite)) window.foliaHost = 'same-app';
+        if (suite.startsWith('bravais-') || suite === 'restore') {
+            window.assignmentWrites = 0;
+            const put = IDBObjectStore.prototype.put;
+            IDBObjectStore.prototype.put = function (...args) {
+                if (this.name === 'local_library_assignments') window.assignmentWrites++;
+                return put.apply(this, args);
+            };
+        }
+        if (suite.startsWith('bravais-')) {
+            localStorage.setItem('folia_automix_enabled', 'true');
+            if (suite === 'bravais-lattice' && sessionStorage.mockAudio) window.foliaWebTerminations = 1;
             window.wallMounted = false;
+            window.overlap = false;
             new MutationObserver(() => {
-                if (document.querySelector('[data-library-stage="bravais"]')) window.wallMounted = true;
+                const home = document.querySelector('[data-library-stage="bravais"]');
+                if (home) window.wallMounted = true;
+                if (suite === 'bravais-lattice' && (document.querySelector('[data-testid="player-visual-surface"] canvas') ||
+                    (home && document.querySelector('[data-wall-handoff-layer="lattice"]')))) window.overlap = true;
             }).observe(document, { childList: true, subtree: true });
+        }
+        if (suite === 'page-log') {
+            window.foliaWebTerminations = 2;
+            navigator.canShare = ({ files }) => files.length === 1;
+            navigator.share = async ({ files }) => { window.sharedLog = await files[0].text(); };
         }
         if (suite === 'hot') {
             window.foliaThermalLevel = 2;
@@ -77,6 +99,8 @@ async function checkCollection(suite) {
         const pixel = atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8gIAAMEAQL+h/0iAAAAAElFTkSuQmCC');
         let audio = JSON.parse(sessionStorage.getItem('mockAudio') || '{"state":"idle","generation":0,"sequence":0}');
         window.commands = [];
+        window.audioReads = [];
+        window.queueSizes = [];
         window.lateSnapshots = [];
         window.failedReads = 0;
         const FoliaAudio = {
@@ -102,7 +126,7 @@ async function checkCollection(suite) {
                 return snapshot;
             },
             async setVolume() {},
-            async setQueue() {},
+            async setQueue({ tracks }) { window.queueSizes.push(tracks.length); },
             async loadTrack(row) {
                 window.commands.push(row);
                 if (row.adoptGeneration === undefined) {
@@ -119,7 +143,14 @@ async function checkCollection(suite) {
                     sessionStorage.logProbe = (sessionStorage.logProbe || '') + line + '\n';
                 }
             },
-            showDiagnostics: suite === 'diagnostics' ? async () => { window.openedDiagnostics = true; } : undefined,
+            showDiagnostics: suite === 'diagnostics' ? async () => {
+                if (window.openedDiagnostics) throw new Error('injected preview failure');
+                window.openedDiagnostics = true;
+            } : undefined,
+            readFile: async ({ ref }) => {
+                if (ref.endsWith('.wav')) window.audioReads.push(ref);
+                return {};
+            },
             readTags: async ({ ref }) => ({
                 coverStatus: 'present', coverMime: 'image/png', coverBase64: btoa(pixel + ref),
             }),
@@ -131,17 +162,30 @@ async function checkCollection(suite) {
     }, suite);
     await page.goto(base);
 
-    if (suite === 'diagnostics') {
+    if (suite === 'diagnostics' || suite === 'page-log') {
         await page.locator('[data-bravais-seam-action="settings"]:visible').first().tap();
         await page.getByTestId('settings-nav-toggle').tap();
         await page.getByTestId('settings-nav-drawer').getByText('帮助', { exact: true }).tap();
         const logs = page.getByTestId('help-ios-diagnostics');
-        assert.match(await logs.innerText(), /设备日志/);
-        await logs.tap();
-        await page.waitForFunction(() => window.openedDiagnostics);
+        const pageLog = page.getByTestId('ios-page-log');
+        if (suite === 'diagnostics') {
+            assert.match(await logs.innerText(), /设备日志/);
+            await logs.tap();
+            await page.waitForFunction(() => window.openedDiagnostics);
+            await logs.tap();
+            await page.getByText('设备日志无法打开，以下为页面日志。').waitFor();
+        } else {
+            assert.equal(await logs.count(), 0);
+            await page.getByTestId('help-ios-page-log').tap();
+            await page.getByText('分享文本文件').tap();
+            await page.waitForFunction(() => window.sharedLog);
+            assert.equal(await page.evaluate(() => window.sharedLog), await pageLog.inputValue());
+            assert.match(await pageLog.inputValue(), /app:web-terminations count=2/);
+        }
+        assert.match(await pageLog.inputValue(), /document:start/);
         assert.deepEqual(errors, []);
         await page.close();
-        console.log('Settings → Help → Device logs reached the native preview');
+        console.log(suite === 'diagnostics' ? 'Native preview and page fallback worked' : 'Page log shared without a native preview');
         return;
     }
 
@@ -159,10 +203,23 @@ async function checkCollection(suite) {
         const list = panel.locator('.custom-scrollbar');
         await list.evaluate(node => { node.scrollTop = 2772; });
         await page.waitForFunction(() => JSON.parse(localStorage.getItem('folia.ios.visit.v1'))?.scroll === 2772);
+        // Simulate an interrupted older import with just a few catalog rows missing.
+        await page.evaluate(() => new Promise((resolve, reject) => {
+            const request = indexedDB.open('KineticPlayerDB');
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => {
+                const db = request.result;
+                const tx = db.transaction('local_library_assignments', 'readwrite');
+                for (let i = 0; i < 16; i++) tx.objectStore('local_library_assignments').delete('song-' + i);
+                tx.oncomplete = () => { db.close(); resolve(); };
+                tx.onabort = () => reject(tx.error);
+            };
+        }));
         await page.reload();
         await panel.waitFor();
         await page.waitForFunction(() => document.querySelector('[data-bravais-list] .custom-scrollbar')?.scrollTop === 2772);
-        console.log('Bravais list returned to row offset 2772 after reload');
+        assert.equal(await page.evaluate(() => window.assignmentWrites), 16);
+        console.log('Bravais list restored offset 2772 and repaired the 16 missing assignments once');
         await checkRepeatReload(page, false);
     } else if (['lattice', 'reject', 'timeout', 'retry'].includes(suite)) {
         await panel.getByText('Grid 000', { exact: true }).first().tap();
@@ -372,28 +429,52 @@ async function checkBravaisExpansion(page, suite) {
     assert.equal(await page.evaluate(() => performance.timeOrigin), origin);
     const resizes = await page.evaluate(() => window.tileResizes);
     assert.ok(resizes > 0 && resizes <= 2, `expanded card laid out ${resizes} times`);
-    if (suite === 'bravais-player') {
+    if (suite === 'bravais-player' || suite === 'bravais-lattice') {
         const collection = await page.evaluate(() => location.hash);
+        const lattice = suite === 'bravais-lattice';
+        const target = lattice ? '#lattice' : '#player';
+        assert.equal(await page.locator('[data-ios-static-seam]').count(), 1);
+        assert.equal(await page.evaluate(() => window.assignmentWrites), lattice ? 240 : 13);
         await page.locator('[data-bravais-expanded] [data-bravais-action="play"]').tap();
-        await page.waitForFunction(() => location.hash === '#player');
+        await page.waitForFunction(target => location.hash === target, target);
+        if (lattice) {
+            await page.locator('.lattice-poster.is-expanded').first().waitFor();
+            await page.waitForTimeout(800);
+            assert.equal(await page.evaluate(() => window.overlap), false);
+        } else await checkQueueBackdrop(page);
         assert.equal(await page.locator('.bravais-tile').count(), 0);
-        await checkQueueBackdrop(page);
         assert.equal(await page.evaluate(() => performance.timeOrigin), origin);
         assert.equal(await page.evaluate(() => window.commands.length), 1);
+        assert.deepEqual(await page.evaluate(() => window.queueSizes), [lattice ? 240 : 13]);
+        assert.deepEqual(await page.evaluate(() => window.audioReads), []);
         assert.deepEqual(await page.evaluate(() => window.coverFetches), []);
         await page.reload();
-        await page.waitForFunction(() => location.hash === '#player' && history.state?.appHistoryIndex === 1);
+        await page.waitForFunction(target => location.hash === target && history.state?.appHistoryIndex === 1, target);
         await page.waitForFunction(() => window.commands.length);
+        if (lattice) {
+            await page.locator('.lattice-poster.is-expanded').first().waitFor();
+            await page.waitForTimeout(600);
+            assert.deepEqual(await page.evaluate(() => window.details), []);
+        }
         assert.deepEqual(await page.evaluate(() => window.commands.map(row => row.adoptGeneration)), [1]);
         assert.equal(await page.evaluate(() => window.wallMounted), false);
-        const log = await page.evaluate(() => sessionStorage.logProbe);
-        assert.match(log, /bravais:play click=1[\s\S]*playback:load click=1[\s\S]*app:panel tab=queue recovery=false visible=true[\s\S]*document:start[\s\S]*playback:adopt/);
+        assert.equal(await page.evaluate(() => window.overlap), false);
+        assert.equal(await page.evaluate(() => window.assignmentWrites), 0);
+        assert.deepEqual(await page.evaluate(() => window.audioReads), []);
+        const log = await page.evaluate(() => localStorage.getItem('folia.ios.page-log.v1'));
+        assert.match(log, /bravais:play click=1[\s\S]*playback:load click=1[\s\S]*document:start[\s\S]*playback:adopt/);
+        assert.doesNotMatch(log, /Grid 0|song-|shared\/test|track=|row=/);
+        if (!lattice) assert.match(await page.evaluate(() => sessionStorage.logProbe), /app:panel tab=queue recovery=false visible=true/);
         assert.equal(new Set([...log.matchAll(/page=(\d+) document:start/g)].map(match => match[1])).size, 2);
         await page.goBack();
         await page.waitForFunction(hash => location.hash === hash, collection);
         await page.locator('[data-bravais-kind="track"]').first().waitFor({ state: 'attached' });
-        console.log('Bravais card entered player, kept the queue backdrop and restored Back without loading a hidden wall');
+        console.log('Bravais card entered ' + target + ' with one queue, adopted playback and restored Back without loading a hidden wall');
         return;
+    }
+    if (suite === 'bravais') {
+        await page.getByTestId('player-visual-surface').locator('canvas').first().waitFor({ state: 'visible' });
+        assert.equal(await page.locator('[data-ios-static-seam]').count(), 0);
     }
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('folia:thermal', { detail: 2 })));
     await page.waitForFunction(() => !document.querySelector('.bravais-tile-face[style*="size=1024"]'));

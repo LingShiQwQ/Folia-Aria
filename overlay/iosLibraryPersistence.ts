@@ -6,6 +6,9 @@ import {
     deleteUnreferencedLocalCoverAssets, prepareLocalCoverBlob, prepareLocalSongsCoverAssets,
 } from './localCoverAssetService';
 import { putLocalSongs } from './repositories/localSongRepository';
+import { prefetchImportAssignmentLookup } from './localLibraryImportLookup';
+import { computeImportedAssignments } from '../utils/localLibraryImportAssignment';
+import { createLocalLibraryEntityId } from './localLibraryCatalogInternals';
 
 const BATCH_TRACK_LIMIT = 16;
 const BATCH_COVER_LIMIT = 16 * 1024 * 1024;
@@ -58,10 +61,12 @@ export async function saveIosImportRows(rows: AsyncIterable<IosImportRow>): Prom
         const covers = await prepareIosCovers(pending);
         const coverById = new Map(covers.map(song => [song.id, song]));
         const cleanup = new Set(covers.flatMap(row => row.localCoverAssetId ? [row.localCoverAssetId] : []));
-        const committed = await appDatabase.transaction('rw', appDatabase.local_music, async () => {
+        const committed = await appDatabase.transaction('rw', [
+            appDatabase.local_music, appDatabase.local_library_entities, appDatabase.local_library_assignments,
+        ], async () => {
             const latestRows = await appDatabase.local_music.bulkGet(pending.map(({ song }) => song.id));
             const records: LocalSong[] = [];
-            let inserted = 0;
+            const inserted: LocalSong[] = [];
             pending.forEach(({ song, prior, cover, shared }, index) => {
                 const latest = latestRows[index];
                 if (!latest && prior) return;
@@ -85,10 +90,20 @@ export async function saveIosImportRows(rows: AsyncIterable<IosImportRow>): Prom
                 const oldId = latest?.localCoverAssetId;
                 if (oldId && oldId !== target.localCoverAssetId) cleanup.add(oldId);
                 records.push(target);
-                if (!latest) inserted += 1;
+                if (!latest) inserted.push(target);
             });
+            // Commit new rows with their catalog entries. A reload between batches
+            // must not start a whole-library repair. Leave rescans' assignments alone.
+            if (inserted.length) {
+                const lookup = await prefetchImportAssignmentLookup(inserted, true);
+                const { assignments, created } = computeImportedAssignments(
+                    inserted, lookup, true, createLocalLibraryEntityId,
+                );
+                if (created.length) await appDatabase.local_library_entities.bulkPut(created);
+                await appDatabase.local_library_assignments.bulkPut(assignments);
+            }
             await putLocalSongs(records);
-            return { records, inserted };
+            return { records, inserted: inserted.length };
         }).then(result => {
             for (const row of result.records) {
                 if (row.localCoverAssetId) cleanup.delete(row.localCoverAssetId);

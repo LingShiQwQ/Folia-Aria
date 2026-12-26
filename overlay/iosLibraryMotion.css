@@ -1,11 +1,13 @@
 /* Keep the wall camera composited. Its individual tiles can share the
    surface when idle. Avoid a full-screen noise blend over every frame. */
-html[data-folia-ios] .bravais-root::after {
+html[data-folia-ios] .bravais-root::after,
+html[data-folia-ios] .lattice-queue-root::after {
     content: none;
 }
 
-/* The first automatic queue after repeated reloads avoids canvas allocation.
-   The normal lyric scene takes over as soon as the user leaves this panel. */
+/* Use theme colors for the narrow gap in a solid Bravais wall and the
+   automatic queue after repeated reloads. Player controls keep their scene. */
+[data-ios-static-seam],
 [data-ios-recovery-panel] {
     background:
         radial-gradient(ellipse at 18% 24%, color-mix(in srgb, var(--text-accent, #df7585) 32%, transparent), transparent 68%),

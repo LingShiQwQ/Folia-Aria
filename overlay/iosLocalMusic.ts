@@ -1,4 +1,5 @@
 import { iosPlugin } from './iosRuntime.ts';
+import { recordPageEvent } from './iosPageLog';
 // folia-ios: iOS 本地导入层。构建时由 scripts/build-web.mjs 复制到上游检出的
 // src/services/iosLocalMusic.ts，配合 localMusicService.ts 的原生分支使用。
 //
@@ -97,12 +98,10 @@ export function hasIosDiagnostics(): boolean {
     return typeof nativePlugin()?.showDiagnostics === 'function';
 }
 
-export async function showIosDiagnostics(fallback: string): Promise<void> {
-    try {
-        await nativePlugin()?.showDiagnostics?.();
-    } catch {
-        window.alert(fallback);
-    }
+export async function showIosDiagnostics(): Promise<void> {
+    const plugin = nativePlugin();
+    if (!plugin?.showDiagnostics) throw new Error('No native log viewer');
+    await plugin.showDiagnostics();
 }
 
 export function hasNativeCoverStorage(): boolean {
@@ -153,8 +152,10 @@ export async function searchIosMatchMetadata(query: string, limit: number): Prom
     }));
 }
 
+const pageStartedAt = Math.round(performance.timeOrigin || (Date.now() - performance.now()));
 export function traceIosLifecycle(message: string): void {
-    const line = `page=${Math.round(performance.timeOrigin)} ${message}`;
+    const line = `page=${pageStartedAt} ${message}`;
+    if (isIosNativeRuntime()) recordPageEvent(line);
     console.log(`[folia-lifecycle] ${line}`);
     void nativePlugin()?.trace?.({ line }).catch(() => undefined);
 }
@@ -163,6 +164,14 @@ export function installIosLifecycleTrace(): void {
     if (!isIosNativeRuntime()) return;
     const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
     traceIosLifecycle(`document:start kind=${navigation?.type ?? 'unknown'}`);
+    const recordTerminations = () => {
+        const count = (window as Window & { foliaWebTerminations?: number }).foliaWebTerminations;
+        if (count !== undefined) traceIosLifecycle(`app:web-terminations count=${count}`);
+    };
+    window.addEventListener('folia:web-terminations', recordTerminations);
+    recordTerminations();
+    window.addEventListener('folia:memory', () => traceIosLifecycle('app:memory-warning'));
+    window.addEventListener('webglcontextlost', () => traceIosLifecycle('document:context-lost'), true);
     window.addEventListener('pagehide', () => traceIosLifecycle('document:pagehide'));
     document.addEventListener('visibilitychange', () => traceIosLifecycle(`document:visibility visible=${!document.hidden}`));
     window.addEventListener('folia-database-version-change', () => {
@@ -179,9 +188,9 @@ export function installIosLifecycleTrace(): void {
 
 let bravaisClickSequence = 0;
 
-export function traceIosBravaisClick(itemKey: string, layerKey: string, panelKey: string | null): number {
+export function traceIosBravaisClick(layerKey: string, panelKey: string | null): number {
     const clickId = ++bravaisClickSequence;
-    traceIosLifecycle(`bravais:play click=${clickId} item=${JSON.stringify(itemKey)} layer=${JSON.stringify(layerKey)} panel=${JSON.stringify(panelKey)}`);
+    traceIosLifecycle(`bravais:play click=${clickId} open=${layerKey === panelKey}`);
     return clickId;
 }
 

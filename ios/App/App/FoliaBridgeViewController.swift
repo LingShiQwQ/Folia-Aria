@@ -190,6 +190,7 @@ private final class FoliaCoverSchemeHandler: NSObject, WKURLSchemeHandler {
 /// Keep Capacitor's navigation policies and recovery while capturing Release logs.
 private final class FoliaNavigationTrace: NSObject, WKNavigationDelegate {
     private let original: WKNavigationDelegate
+    private var terminationCount = 0
 
     init(forwardingTo original: WKNavigationDelegate) {
         self.original = original
@@ -219,9 +220,14 @@ private final class FoliaNavigationTrace: NSObject, WKNavigationDelegate {
         FoliaDiagnostics.record("web:load-finish")
         original.webView?(webView, didFinish: navigation)
         Self.publishThermalState(webView)
+        // The in-page log is also usable when the Files preview isn't available.
+        // A count belongs to this web view and survives its content processes.
+        webView.evaluateJavaScript("window.foliaWebTerminations=\(terminationCount);window.dispatchEvent(new Event('folia:web-terminations'))",
+                                   completionHandler: nil)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        terminationCount += 1
         FoliaDiagnostics.record("web:process-terminated")
         original.webViewWebContentProcessDidTerminate?(webView)
     }

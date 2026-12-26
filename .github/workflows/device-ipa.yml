@@ -67,7 +67,7 @@ jobs:
             -resultBundlePath dist/ci/ios-scan-tests/NativeTests.xcresult \
             CODE_SIGNING_ALLOWED=NO \
             2>&1 | tee dist/ci/ios-scan-tests/test.log | tail -40
-          for suite in DirectoryScanTests NowPlayingProgressTests WebPackageTests; do
+          for suite in DirectoryScanTests DiagnosticLogTests NowPlayingProgressTests WebPackageTests; do
             grep -F "Test Suite '$suite' passed" dist/ci/ios-scan-tests/test.log || {
               echo "::error::未找到 $suite 通过记录"
               exit 1

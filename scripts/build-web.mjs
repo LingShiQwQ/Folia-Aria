@@ -566,8 +566,8 @@ replaceMobileAnchor(homePort, 'export const createLibraryHomePort = (getSurface:
 replaceMobileAnchor(homePort, '        importFolder: async () => (await importFolder()).length,', `        importFolder: async () => {
             if (!isIosNativeRuntime()) return (await importFolder()).length;
             const playbackPosition = () => {
-                const { currentSong, playerState } = usePlaybackStore.getState();
-                return \`song=\${currentSong?.id ?? '-'} state=\${playerState} position=\${currentTime.get().toFixed(2)}\`;
+                const { playerState } = usePlaybackStore.getState();
+                return \`state=\${playerState} position=\${currentTime.get().toFixed(2)}\`;
             };
             traceIosLifecycle(\`folder:open-from-library \${playbackPosition()}\`);
             const outcome: { result?: IosFolderImportOutcome } = {};
@@ -672,7 +672,7 @@ replaceMobileAnchor(bravaisCollection, '        onPlayItem: callbacks.onPlayItem
     `        keepListOnPlay: collection.source === 'local',
         onPlayItem: (key, options) => {
             if (collection.source === 'local' && isIosNativeRuntime()) {
-                const click = traceIosBravaisClick(key, sessionKey, useBravaisUiStore.getState().panelFor);
+                const click = traceIosBravaisClick(sessionKey, useBravaisUiStore.getState().panelFor);
                 options = { ...options, iosBravaisClickId: click };
             }
             callbacks.onPlayItem(key, options);
@@ -777,7 +777,7 @@ function replaceBlock(file, start, end, replacement) {
 function installOverlay(name, directory) {
     fs.copyFileSync(path.join(REPO, 'overlay', name), path.join(REF, 'src', directory, name));
 }
-for (const name of ['iosWallRecovery.ts', 'iosRestoreCollection.ts', 'iosArtworkQueue.ts', 'iosWallPower.ts', 'useIosWallArtwork.ts']) installOverlay(name, 'services');
+for (const name of ['iosPageLog.ts', 'iosWallRecovery.ts', 'iosRestoreCollection.ts', 'iosArtworkQueue.ts', 'iosWallPower.ts', 'useIosWallArtwork.ts']) installOverlay(name, 'services');
 installOverlay('iosGridWindow.ts', 'library/suites/grid/shared');
 for (const name of ['IosGridFace.tsx', 'useIosGridMotion.ts']) installOverlay(name, 'library/suites/grid/collection');
 
@@ -839,8 +839,11 @@ export const openPagePonderFromSettings = (): void => {
 
 export const openPonderNavigation = (): void => {`);
 const helpPage = 'src/components/modal/settings/pages/HelpPage.tsx';
+installOverlay('IosPageLogPanel.tsx', 'components/modal/settings/pages');
 replaceMobileAnchor(helpPage, "import { openPonderNavigation } from '../../../../services/ponder/pagePonderTarget';",
-    "import { getPagePonderFromSettings, openPagePonderFromSettings, openPonderNavigation } from '../../../../services/ponder/pagePonderTarget';\nimport { hasIosDiagnostics, showIosDiagnostics, isIosNativeRuntime } from '../../../../services/iosLocalMusic';\nimport { FileText } from 'lucide-react';");
+    "import { getPagePonderFromSettings, openPagePonderFromSettings, openPonderNavigation } from '../../../../services/ponder/pagePonderTarget';\nimport { hasIosDiagnostics, showIosDiagnostics, isIosNativeRuntime } from '../../../../services/iosLocalMusic';\nimport { IosPageLogPanel } from './IosPageLogPanel';\nimport { FileText, ClipboardList } from 'lucide-react';");
+replaceMobileAnchor(helpPage, '    const { t } = useTranslation();',
+    "    const { t } = useTranslation();\n    const [pageLog, setPageLog] = React.useState<'closed' | 'open' | 'fallback'>('closed');");
 replaceMobileAnchor(helpPage, '                    onClick={openPonderNavigation}\n                />', `                    onClick={openPonderNavigation}
                 />
                 {isIosNativeRuntime() && getPagePonderFromSettings() && <Tile
@@ -855,8 +858,16 @@ replaceMobileAnchor(helpPage, '                    onClick={openPonderNavigation
                     icon={FileText}
                     title={t('help.iosDiagnostics')}
                     line={t('help.iosDiagnosticsHint')}
-                    onClick={() => void showIosDiagnostics(t('help.iosDiagnosticsFallback'))}
-                />}`);
+                    onClick={() => void showIosDiagnostics().catch(() => setPageLog('fallback'))}
+                />}
+                {isIosNativeRuntime() && <Tile
+                    testId="help-ios-page-log"
+                    icon={ClipboardList}
+                    title={t('help.iosPageLog')}
+                    line={t('help.iosPageLogHint')}
+                    onClick={() => setPageLog(value => value === 'closed' ? 'open' : 'closed')}
+                />}
+                {pageLog !== 'closed' && <IosPageLogPanel fallback={pageLog === 'fallback'} />}`);
 const ponderBasics = 'src/components/ponder/targets/basics/ponderBasics.target.ts';
 replaceMobileAnchor(ponderBasics, "import type { PonderSceneScript, PonderTargetDefinition } from '../../../../types/ponder';",
     "import type { PonderSceneScript, PonderStep, PonderTargetDefinition } from '../../../../types/ponder';\nimport { isIosNativeRuntime } from '../../../../services/iosLocalMusic';");
@@ -877,12 +888,22 @@ replaceMobileAnchor('src/i18n/locales/en.ts', `    "ponderDescription": "Learn F
     `    "ponderDescription": "Learn Folia's basic controls and operating model",
     "iosDiagnostics": "Device logs",
     "iosDiagnosticsHint": "View and share recent playback and page reload events saved on this device.",
-    "iosDiagnosticsFallback": "Could not open logs. Check Folia-Aria → Diagnostics in Files.",
+    "iosDiagnosticsFallback": "Device logs could not be opened. Showing the page log instead.",
+    "iosPageLog": "Page log",
+    "iosPageLogHint": "View and copy recent playback and page events, even without device logs.",
+    "iosPageLogVolatile": "Local storage unavailable. New entries will be lost on reload.",
+    "iosPageLogShare": "Share text file",
+    "iosPageLogShareFailed": "Could not share the file. Copy the text below.",
     "iosPageHint": "Learn how to use the page you opened Settings from.",
     "iosGuideLocation": "On iPhone or iPad, open Settings → Help → Ponder this page for a guide to the page you were using.",`);
 replaceMobileAnchor('src/i18n/locales/zh-CN.ts', '    "iosPageHint":', `    "iosDiagnostics": "设备日志",
     "iosDiagnosticsHint": "查看和分享本机保存的播放与界面重载记录。",
-    "iosDiagnosticsFallback": "暂时无法打开日志，请在「文件」中查看 Folia-Aria → Diagnostics。",
+    "iosDiagnosticsFallback": "设备日志无法打开，以下为页面日志。",
+    "iosPageLog": "页面日志",
+    "iosPageLogHint": "查看和复制最近的播放及页面记录，无需原生日志文件。",
+    "iosPageLogVolatile": "本地存储不可用，页面重载后会丢失新记录。",
+    "iosPageLogShare": "分享文本文件",
+    "iosPageLogShareFailed": "无法分享文件，请复制下方文本。",
     "iosPageHint":`);
 replaceMobileAnchor('src/i18n/locales/zh-CN.ts', '  "localMusic": {\n    "iosMatch":', '  "localMusic": {\n    "importNavigationFailed": "歌曲已导入。当前无法打开曲库，请从首页进入。",\n    "iosMatch":');
 replaceMobileAnchor('src/i18n/locales/en.ts', '  "localMusic": {\n    "iosMatch":', '  "localMusic": {\n    "importNavigationFailed": "Songs were imported. Open your library from Home.",\n    "iosMatch":');
