@@ -85,7 +85,7 @@ jobs:
   device-sonnet:
     needs: scan-tests
     if: always() && (needs.scan-tests.result == 'success' || needs.scan-tests.result == 'skipped')
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 60
     env:
       FOLIA_IOS_LAYOUT: sonnet
