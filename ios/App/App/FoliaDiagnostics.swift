@@ -67,8 +67,13 @@ final class FoliaDiagnosticLog {
 
     func append(_ line: String) throws {
         pending.append(line)
-        if pending.count > 120 { pending.removeFirst() }
-        try flush()
+        do {
+            try flush()
+        } catch {
+            // Give a full backlog a chance to reach disk when storage returns.
+            if pending.count > 120 { pending.removeFirst() }
+            throw error
+        }
     }
 
     private func flush() throws {
