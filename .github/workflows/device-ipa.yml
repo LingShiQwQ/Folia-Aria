@@ -27,6 +27,8 @@ jobs:
     env:
       FOLIA_RUN_SCAN_TESTS: ${{ (github.event_name == 'push' || inputs.scan_tests) && '1' || '0' }}
       FOLIA_IOS_LAYOUT: sonnet
+      VITE_QQ_API_BASE: ${{ vars.VITE_QQ_API_BASE }}
+      VITE_KUGOU_API_BASE: ${{ vars.VITE_KUGOU_API_BASE }}
       FOLIA_IPA_NAME: ${{ inputs.ipa_name != '' && inputs.ipa_name || 'Folia-Aria-sonnet-preview.ipa' }}
       FOLIA_IPA_BUILD: ${{ inputs.build_number != '' && inputs.build_number || github.run_number }}
     steps:

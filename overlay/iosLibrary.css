@@ -1,3 +1,61 @@
+/* Motion supplies bottom including the user's lift. Subtract the original
+   component baseline once, and keep the compact capsule's actual height. */
+html[data-folia-ios-layout='sonnet'] [data-library-renderer='grid'][data-library-surface='collection'] {
+    --ios-list-base: 24px;
+    --ios-grid-clearance: max(var(--folia-ios-bottom), var(--ios-grid-bar, 0px));
+}
+
+html[data-folia-ios-layout='sonnet'] [data-library-renderer='grid'][data-library-surface='collection'] [data-testid='grid-list-search-button'] {
+    right: var(--folia-ios-right);
+    width: 48px;
+    padding-right: 0;
+    align-items: center;
+    margin-bottom: max(0px, calc(var(--ios-grid-clearance) - 32px));
+}
+
+html[data-folia-ios-layout='sonnet'] [data-library-renderer='grid'][data-library-surface='collection'] [data-testid='grid-list-search-button'] > :is([data-grid-locate], div) {
+    translate: none;
+    margin-right: 0;
+    width: 48px;
+    height: 48px;
+}
+
+html[data-folia-ios-layout='sonnet'] [data-library-renderer='grid'][data-library-surface='collection']:has([data-testid='side-panel-list']) [data-testid='grid-list-search-button'] {
+    visibility: hidden;
+    pointer-events: none;
+}
+
+html[data-folia-ios-layout='sonnet'] [data-library-renderer='grid'][data-library-surface='collection'] [data-testid='side-panel-list'] {
+    margin-bottom: max(0px, calc(var(--ios-grid-clearance) - var(--ios-list-base)));
+    right: max(24px, var(--folia-ios-right));
+}
+
+@media (max-width: 639px) {
+    html[data-folia-ios-layout='sonnet'] [data-library-renderer='grid'][data-library-surface='collection'] {
+        --ios-list-base: 112px;
+    }
+}
+
+@media (max-width: 700px) {
+    html[data-folia-ios-layout='sonnet'] [data-library-renderer='grid'][data-library-surface='collection'] [data-testid='side-panel-list'] {
+        left: calc(var(--folia-ios-safe-left) + 24px);
+        right: calc(var(--folia-ios-safe-right) + 24px) !important;
+        width: min(320px, calc(100vw - var(--folia-ios-safe-left) - var(--folia-ios-safe-right) - 48px));
+        margin-inline: auto;
+    }
+}
+
+@media (max-height: 520px) {
+    html[data-folia-ios-layout='sonnet'] [data-library-renderer='grid'][data-library-surface='collection'] [data-testid='side-panel-list'] {
+        top: calc(var(--folia-ios-safe-top) + 58px);
+        padding: 8px 12px;
+    }
+
+    html[data-folia-ios-layout='sonnet'] [data-library-renderer='grid'][data-library-surface='collection'] [data-testid='side-panel-list'] > :first-child {
+        margin-bottom: 4px;
+    }
+}
+
 /* 次级标签行与目录页玻璃头的水平边距。顶部避让由共享控件样式处理。 */
 html[data-folia-ios-layout='sonnet'] [data-folia-home-header='true'] {
     top: var(--folia-ios-edge);
@@ -70,34 +128,38 @@ html[data-folia-ios-layout='sonnet'] .lattice-tools:not(.is-docked) {
     }
 }
 
-/* Folia 歌单页的操作区参与排版，让走马灯按剩余空间测量。 */
+/* Folia 歌单页和本地页的操作区参与排版，让走马灯按剩余空间测量。 */
 @media (max-width: 959px), (max-height: 520px) {
-    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-folia-home-header] {
+    html[data-folia-ios-layout='sonnet'] :is([data-testid='home-folia'], [data-ios-local-grid]) [data-folia-home-header] {
         position: relative;
         top: auto;
         flex: none;
         padding-block: 4px 12px;
     }
 
-    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-folia-home-header] > div {
+    html[data-folia-ios-layout='sonnet'] :is([data-testid='home-folia'], [data-ios-local-grid]) [data-folia-home-header] > div {
         display: flex;
         flex-direction: column;
         gap: 12px;
         padding-inline: 0;
     }
 
-    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-folia-home-header] > div > :first-child {
+    html[data-folia-ios-layout='sonnet'] :is([data-testid='home-folia'], [data-ios-local-grid]) [data-folia-home-header] > div > :first-child {
         display: none;
     }
 
-    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-ios-playlist-actions] {
+    html[data-folia-ios-layout='sonnet'] :is([data-testid='home-folia'], [data-ios-local-grid]) [data-ios-playlist-actions] {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
         width: min(316px, calc(100vw - 104px));
         gap: 8px;
     }
 
-    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-ios-playlist-actions] button {
+    html[data-folia-ios-layout='sonnet'] [data-ios-local-grid] [data-ios-playlist-actions] {
+        width: min(316px, calc(100vw - var(--folia-ios-left) - var(--folia-ios-right) - 24px));
+    }
+
+    html[data-folia-ios-layout='sonnet'] :is([data-testid='home-folia'], [data-ios-local-grid]) [data-ios-playlist-actions] button {
         justify-content: center;
         min-height: 44px;
         height: auto;
@@ -106,12 +168,12 @@ html[data-folia-ios-layout='sonnet'] .lattice-tools:not(.is-docked) {
         font-size: 13px;
     }
 
-    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-ios-playlist-actions] span {
+    html[data-folia-ios-layout='sonnet'] :is([data-testid='home-folia'], [data-ios-local-grid]) [data-ios-playlist-actions] span {
         white-space: normal;
         overflow-wrap: anywhere;
     }
 
-    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-grid3d-slider] {
+    html[data-folia-ios-layout='sonnet'] :is([data-testid='home-folia'], [data-ios-local-grid]) [data-grid3d-slider] {
         flex: 1;
         min-height: 0;
         container: ios-folia-cards / size;
@@ -144,36 +206,36 @@ html[data-folia-ios-layout='sonnet'] .lattice-tools:not(.is-docked) {
 }
 
 @media (max-width: 359px) {
-    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-ios-playlist-actions] button {
+    html[data-folia-ios-layout='sonnet'] :is([data-testid='home-folia'], [data-ios-local-grid]) [data-ios-playlist-actions] button {
         font-size: 12px;
         padding-inline: 3px;
     }
 }
 
 @media (orientation: landscape) and (max-height: 520px) {
-    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-ponder-page-scope='grid-page'] {
+    html[data-folia-ios-layout='sonnet'] :is([data-testid='home-folia'], [data-ios-local-grid]) [data-ponder-page-scope='grid-page'] {
         flex-direction: row;
         padding-left: max(48px, var(--folia-ios-safe-left));
         padding-right: var(--folia-ios-safe-right);
     }
 
-    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-ios-playlist-actions] {
+    html[data-folia-ios-layout='sonnet'] :is([data-testid='home-folia'], [data-ios-local-grid]) [data-ios-playlist-actions] {
         width: 248px;
     }
 
-    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-folia-home-header] {
+    html[data-folia-ios-layout='sonnet'] :is([data-testid='home-folia'], [data-ios-local-grid]) [data-folia-home-header] {
         align-self: center;
         max-height: 100%;
         overflow-y: auto;
         padding-inline: 8px !important;
     }
 
-    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-grid3d-slider] + div {
+    html[data-folia-ios-layout='sonnet'] :is([data-testid='home-folia'], [data-ios-local-grid]) [data-grid3d-slider] + div {
         padding-block: 4px;
         margin-bottom: 0;
     }
 
-    html[data-folia-ios-layout='sonnet'] [data-testid='home-folia'] [data-folia-home-header] + div {
+    html[data-folia-ios-layout='sonnet'] :is([data-testid='home-folia'], [data-ios-local-grid]) [data-folia-home-header] + div {
         min-width: 0;
     }
 }

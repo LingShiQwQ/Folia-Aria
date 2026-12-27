@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { patchNativeAudio } from './patch-native-audio.mjs';
 import { patchOnlineMatch } from './patch-online-match.mjs';
+import { loginServices, patchIosLogin } from './patch-ios-login.mjs';
 import { patchWallRecovery } from './patch-wall-recovery.mjs';
 import { patchLibraryMotion } from './patch-library-motion.mjs';
 import { installBuiltins } from './ios-folium.mjs';
@@ -42,6 +43,7 @@ if (iosLayout !== 'upstream' && iosLayout !== 'sonnet') {
     throw new Error(`FOLIA_IOS_LAYOUT 只接受 upstream 或 sonnet，收到 ${process.env.FOLIA_IOS_LAYOUT}`);
 }
 const sonnetLayout = iosLayout === 'sonnet';
+const loginEnv = loginServices(process.env);
 let layoutChecks = null;
 
 // 沙箱里 harness 注入的 GIT_CONFIG_COUNT 没有配套 KEY，git 会报
@@ -777,6 +779,7 @@ function installOverlay(name, directory) {
 }
 for (const name of ['iosPageLog.ts', 'iosWallRecovery.ts', 'iosRestoreCollection.ts', 'iosArtworkQueue.ts', 'iosWallPower.ts', 'useIosWallArtwork.ts']) installOverlay(name, 'services');
 installOverlay('iosGridWindow.ts', 'library/suites/grid/shared');
+installOverlay('iosLatticeFrames.ts', 'services');
 for (const name of ['IosGridFace.tsx', 'useIosGridMotion.ts']) installOverlay(name, 'library/suites/grid/collection');
 
 // Virtualization isn't deletion. Don't retain a departing ring for a 360ms
@@ -799,6 +802,7 @@ import { LOCAL_ALL_SONGS_ID } from '../../../core/home/localHomeModel';`);
 replaceMobileAnchor(gridCollection, '    const [showSidePanel, setShowSidePanel] = useState(false);',
     "    const [showSidePanel, setShowSidePanel] = useState(() => isIosNativeRuntime() && collection?.source === 'local' && collection.id === LOCAL_ALL_SONGS_ID);");
 patchLibraryMotion(replaceMobileAnchor, replaceBlock);
+patchIosLogin(replaceMobileAnchor);
 patchWallRecovery(replaceMobileAnchor);
 
 const ponderHost = 'src/components/ponder/PonderHost.tsx';
@@ -949,6 +953,30 @@ replaceMobileAnchor('src/library/suites/grid/artist/ArtistGridInfoCutInPanel.tsx
 replaceMobileAnchor('src/library/suites/grid/artist/ArtistGridView.tsx', 'className="group/grid-title absolute left-1/2 top-5',
     'data-folia-cut-in-title="true" className="group/grid-title absolute left-1/2 top-5');
 // 首页顶部控制行（标签 + 动作药丸）。
+replaceMobileAnchor('src/components/panelTab/shell/PanelShell.tsx', '                    ref={scrollRef}',
+    '                    ref={scrollRef}\n                    data-ios-panel-scroll={tabKey}');
+// Both Grid affordances already follow playerBottomBarLiveOffset. Publish
+// only the remaining clearance, including the actual compact/quick row height.
+replaceMobileAnchor('src/components/FloatingPlayerControls.tsx', '    const dockCapsuleState: DockCapsuleState = hideControlBar',
+    `    useLayoutEffect(() => {
+        const capsule = capsuleElementRef.current;
+        if (!capsule || hideControlBar || !isCapsuleVisible || currentView !== 'home'
+            || document.documentElement.dataset.foliaIosLayout !== 'sonnet') return;
+        const style = document.documentElement.style;
+        const update = (height: number) => {
+            style.setProperty('--ios-grid-bar', \`calc(\${capsuleBaseBottomPx + height + 10}px + var(--ios-bar-lift))\`);
+        };
+        update(capsule.offsetHeight);
+        const observer = new ResizeObserver(([entry]) => {
+            if (entry) update(entry.borderBoxSize?.[0]?.blockSize ?? capsule.offsetHeight);
+        });
+        observer.observe(capsule, { box: 'border-box' });
+        return () => {
+            observer.disconnect();
+            style.removeProperty('--ios-grid-bar');
+        };
+    }, [capsuleBaseBottomPx, currentView, hideControlBar, isCapsuleVisible]);
+    const dockCapsuleState: DockCapsuleState = hideControlBar`);
 replaceMobileAnchor('src/library/suites/grid/home/DesktopGrid3DSurface.tsx', 'className="pointer-events-none absolute inset-x-0 top-2 z-10"',
     'data-folia-home-header="true" className="pointer-events-none absolute inset-x-0 top-2 z-10"');
 for (const [file, anchor] of [
@@ -961,6 +989,8 @@ for (const [file, anchor] of [
 replaceMobileAnchor('src/components/modal/settings/navigation/SettingsCompactNav.tsx',
     '<div className="relative z-20 flex shrink-0', '<div data-ios-settings-nav className="relative z-20 flex shrink-0');
 const gridHome = 'src/library/suites/grid/home/Grid3D.tsx';
+replaceMobileAnchor(gridHome, '<div className="w-full h-full flex-1">\n                        <LocalGrid3DView',
+    '<div data-ios-local-grid className="w-full h-full min-h-0 flex-1">\n                        <LocalGrid3DView');
 replaceMobileAnchor(gridHome, 'className="items-center w-full max-w-7xl mx-auto',
     'data-ios-grid-toolbar className="items-center w-full max-w-7xl mx-auto');
 replaceMobileAnchor(gridHome, 'className="absolute inset-0 flex items-center px-4 md:px-8 transition-transform',
@@ -1007,6 +1037,7 @@ console.log(`  移动样式布局: ${iosLayout}`);
 // Capacitor 只托管静态资源，没有桌面 IPC 或 /api/lyric-proxy。
 // 网易云和 QQ 的手动匹配走 iosProviderMatch，继续使用原生 HTTP。
 const buildEnv = {
+    ...loginEnv,
     ELECTRON: 'true', FOLIA_LYRIC_FALLBACK_PLATFORMS: '',
     VITE_FOLIA_FIXTURE: fixtureMode, VITE_FOLIA_IOS_LAYOUT: iosLayout, VITE_FOLIA_IOS_AUDIO: iosAudio,
 };

@@ -32,11 +32,67 @@ export function patchLibraryMotion(replace, block) {
     block(poster, '    // Deliberately not on hover:', '    // Frozen at mount:', '');
     replace(poster, 'warmLyrics(); warmExpandedArtwork(); chrome.', 'warmLyrics(); /* no speculative decode */ chrome.');
 
+    // Keep x/y and the visual dimensions in the same Framer spring, including
+    // interruptions and the expansion completion callback. The layout box
+    // changes once. Only queue songs use this path (no collection flights).
+    replace(poster, "import { WallTitle } from '../../wall/WallTitle';",
+        "import { WallTitle } from '../../wall/WallTitle';\nimport { useState } from 'react';\nimport { isIosPlatform } from '../../../services/iosRuntime';");
+    replace(poster, '    const pressKey = `lattice:',
+        `    const queueBox = isIosPlatform() && tile.kind === 'song' && tile.label === undefined;
+    // Most posters only enter and leave the cull window. Keep their original
+    // background and transform until the first actual resize.
+    const [original, setOriginal] = useState<typeof rect | null>(rect);
+    if (queueBox && original && (original.width !== rect.width || original.height !== rect.height)) setOriginal(null);
+    const project = queueBox && original === null;
+    // Seed both Motion values at mount. Adding them on the first resize can
+    // leave WebKit with an invalid transform for one frame.
+    const box = {
+        x: rect.x, y: rect.y,
+        [queueBox ? '--poster-w' : 'width']: rect.width,
+        [queueBox ? '--poster-h' : 'height']: rect.height,
+    };
+    const target = !queueBox ? {} : project ? {
+        width: rect.width, height: rect.height,
+        '--target-w': rect.width, '--target-h': rect.height,
+    } : { width: rect.width, height: rect.height };
+    const transform = (values: TransformProperties, generated: string) => {
+        const base = flipping ? handoffTransform(values, generated) : generated;
+        if (!project) return base;
+        // Correct for Framer's centred transform origin before the focus lift.
+        return 'translate(calc((var(--poster-w) - var(--target-w)) * .5px), calc((var(--poster-h) - var(--target-h)) * .5px)) '
+            + (base === 'none' ? '' : base) + ' scale(var(--poster-sx), var(--poster-sy))';
+    };
+
+    const pressKey = \`lattice:`);
+    replace(poster, '{ ...rect, opacity: 1, scale: 1, rotateY: -90 }', '{ ...box, opacity: 1, scale: 1, rotateY: -90 }');
+    replace(poster, '{ ...rect, opacity: 0, scale: 0.94 }', '{ ...box, opacity: 0, scale: 0.94 }');
+    replace(poster, '{ ...rect, y: rect.y - ENTRANCE_LIFT', '{ ...box, y: rect.y - ENTRANCE_LIFT');
+    replace(poster, '                x: rect.x,\n                y: rect.y,\n                width: rect.width,\n                height: rect.height,',
+        '                ...box,');
+    replace(poster, 'transformTemplate={flipping ? handoffTransform : undefined}',
+        'transformTemplate={project || flipping ? transform : undefined}\n            data-ios-project={project || undefined}');
+    replace(poster, '                backgroundImage: coverUrl ?', '                ...target,\n                backgroundImage: coverUrl ?');
+    replace(poster, '            <span className="lattice-poster-shade"',
+        '            {project && <span className="ios-poster-art" />}\n            <span className="lattice-poster-shade"');
+
     // A zoomed-out card used the full 2x offscreen buffer plus multisampling
     // and kept the WebGL renderer parked for 2s even after leaving Lattice.
     const lyrics = lattice + 'lyrics/';
     const runtime = lyrics + 'createLatticeLyricRuntime.ts';
     const canvas = lyrics + 'useLatticeLyricCanvas.ts';
+    replace(runtime, "import { createLatticeLyricFrameLoop } from './latticeLyricFrameLoop';",
+        `import { createIosLatticeFrames, seekRevision } from '../../../../services/iosLatticeFrames';
+import { wallPressure } from '../../../../services/iosWallPower';`);
+    replace(runtime, '    const draw = (delta: number) => {',
+        '    let drawnSeek = seekRevision;\n    const draw = (delta: number) => {\n        drawnSeek = seekRevision;');
+    replace(runtime, '    const loop = createLatticeLyricFrameLoop(draw);',
+        `    const ios = isIosPlatform();
+    const loop = createIosLatticeFrames(draw, () => ios ? 1000 / (wallPressure() >= 2 ? 30 : 60) : 0, () => {
+        const time = input.currentTime.get();
+        return input.paused || drawnSeek !== seekRevision || time < lastTime || time - lastTime > 0.075
+            || timeline(time) !== lastEntries;
+    });`);
+    replace(runtime, "currentTime.on('change', loop.wake)", "currentTime.on('change', loop.clock)", 2);
     replace(runtime, "import { cubicBezier } from 'framer-motion';",
         "import { cubicBezier } from 'framer-motion';\nimport { isIosPlatform } from '../../../../services/iosRuntime';");
     replace(runtime, '    Math.min(2, Math.max(1, Number.isFinite(devicePixelRatio)',

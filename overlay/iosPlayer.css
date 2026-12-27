@@ -1,3 +1,14 @@
+/* The iOS scrollbar overlays the body. Keep its edges on the header rule. */
+html[data-folia-ios-layout='sonnet'] [data-ios-panel-scroll='controls'] {
+    padding-inline: 12px;
+    scrollbar-gutter: auto;
+    scrollbar-width: none;
+}
+
+html[data-folia-ios-layout='sonnet'] [data-ios-panel-scroll='controls']::-webkit-scrollbar {
+    width: 0;
+}
+
 /* 底部播放胶囊：整宽的悬停命中层不再吃掉列表点击，可见胶囊自己收事件。
    （Sonnet androidPhoneFit.css 第 184 行同一条；iOS 一律当触屏处理，不看 hover。） */
 html[data-folia-ios-layout='sonnet'] [data-folia-player-bar-hitbox-host='true'] {

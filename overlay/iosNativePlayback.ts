@@ -9,6 +9,7 @@ import { announceQueueEnd } from '../components/scenes/engine/queueEnd';
 import { isQueueSongPlayable } from '../components/app/playback/playableSong';
 import { nextPlayableQueueIndex, prevQueueIndex, queueLoopMode } from '../utils/playbackNeighbors';
 import { createNativePlaybackClock, type IosPlaybackSnapshot } from './nativePlaybackClock';
+import { noteLatticeSeek } from './iosLatticeFrames';
 import { traceIosLifecycle } from './iosLocalMusic';
 import { markNativeSeekCommit, traceNativeSeekDisplay, traceNativeSeekSnapshot } from './seekTrace';
 import type { PlaybackNavigationOptions } from '../types/appPlayback';
@@ -17,6 +18,7 @@ const sourcePrefix = 'folia-native-audio:';
 export const IOS_SNAPSHOT_EVENT = 'folia-audio-snapshot';
 
 type Track = ReturnType<typeof trackInfo>;
+type QueueTrack = Track & { queueItemId: string; next?: string; previous?: string };
 
 interface PlaybackPlugin {
     loadTrack(options: Track & { position: number; autoplay: boolean; adoptGeneration?: number; queueItemId?: string }): Promise<IosPlaybackSnapshot>;
@@ -25,7 +27,7 @@ interface PlaybackPlugin {
     pause(options: { generation?: number }): Promise<IosPlaybackSnapshot>;
     seek(options: { seconds: number; requestId: string; generation?: number }): Promise<IosPlaybackSnapshot>;
     stop(options: { keepSession: boolean }): Promise<unknown>;
-    setQueue(options: { tracks: Array<Track & { queueItemId: string; next?: string; previous?: string }>; repeatOne: boolean }): Promise<unknown>;
+    setQueue(options: { tracks: QueueTrack[]; repeatOne: boolean }): Promise<unknown>;
     setVolume(options: { volume: number; muted: boolean }): Promise<unknown>;
 }
 
@@ -56,10 +58,11 @@ interface Selection {
     pendingIntent?: object;
     bravaisClickId?: number;
     tracedSnapshot?: boolean;
-    sentQueue?: { rows: SongResult[]; mode: StageLoopMode; current: string };
 }
 
 let selected: Selection | null = null;
+// FoliaNativePlayback.load changes the selected row but retains the queue.
+let sentQueue: { rows: SongResult[]; mode: StageLoopMode; current: string; tracks: QueueTrack[] } | undefined;
 let lastQueueEnd = -1;
 const requestScope = Date.now().toString(36);
 let requestSequence = 0;
@@ -222,6 +225,7 @@ export function startIosNativeTrack(
         usePlaybackStore.subscribe((next, old) => {
             if (!isIosNativeSource(old.audioSrc) || isIosNativeSource(next.audioSrc)) return;
             selected = null;
+            sentQueue = undefined;
             clock.clearSeek();
             void audio.stop({ keepSession: true }).catch(reportCommandError);
         });
@@ -344,6 +348,7 @@ export function seekIosPlayback(seconds: number): boolean {
     const duration = usePlaybackStore.getState().duration;
     const target = Math.max(0, duration > 0 ? Math.min(duration, seconds) : seconds);
     markNativeSeekCommit(requestId, selection.trackId, selection.generation, target);
+    noteLatticeSeek();
     clock.beginSeek(requestId, target, selection.trackId, selection.generation);
     subscribers.forEach(handler => handler());
     void audio.seek({ seconds: target, requestId, generation: selection.generation })
@@ -361,6 +366,12 @@ export function setIosPlaybackVolume(volume: number, muted: boolean): boolean {
     return true;
 }
 
+function sameQueueTrack(a: QueueTrack, b: QueueTrack): boolean {
+    return a.queueItemId === b.queueItemId && a.trackId === b.trackId && a.ref === b.ref
+        && a.next === b.next && a.previous === b.previous && a.duration === b.duration
+        && a.title === b.title && a.artist === b.artist && a.album === b.album && a.artworkUrl === b.artworkUrl;
+}
+
 export function syncIosQueue(queue: SongResult[], current: SongResult | null, loop: StageLoopMode, isFmMode: boolean): void {
     if (!hasIosNativePlayback() || !current) return;
     const mode = queueLoopMode(loop, isFmMode);
@@ -370,11 +381,8 @@ export function syncIosQueue(queue: SongResult[], current: SongResult | null, lo
     const selection = selected;
     const currentId = getPlaybackSongKey(current);
     const metadata = JSON.stringify([trackInfo(current), selection?.queueItemId]);
-    const last = selection?.sentQueue;
+    const last = sentQueue;
     if (last?.rows === queue && last.mode === mode && last.current === metadata) return;
-    const sent = selection?.trackId === currentId && queue.every(song => song.iosAudioRef)
-        ? { rows: queue, mode, current: metadata } : undefined;
-    if (selection) selection.sentQueue = sent;
     const ids = queue.map(getPlaybackSongKey);
     const queueItems = queue.map(song => song.iosQueueItemId!);
     const playableIds = new Set(queueItems.filter((_, index) => isQueueSongPlayable(queue[index])));
@@ -386,11 +394,21 @@ export function syncIosQueue(queue: SongResult[], current: SongResult | null, lo
     });
     const tracks = queue.map((song, index) => makeRow(ids[index] === currentId ? current : song, index, queueItems[index]));
     if (!ids.includes(currentId)) tracks.push(makeRow(current, -1, selected?.queueItemId ?? JSON.stringify(['detached', currentId])));
+    const local = selection?.trackId === currentId && queue.every(song => song.iosAudioRef);
+    if (local && last?.mode === mode && last.tracks.length === tracks.length
+        && tracks.every((track, i) => sameQueueTrack(track, last.tracks[i]))) {
+        // Keep the object identity so a pending bridge rejection invalidates the cache.
+        last.rows = queue;
+        last.current = metadata;
+        return;
+    }
+    const sent = local ? { rows: queue, mode, current: metadata, tracks } : undefined;
+    sentQueue = sent;
     if (selected?.trackId === currentId && selected.bravaisClickId !== undefined) {
         traceIosLifecycle(`playback:queue click=${selected.bravaisClickId} queue=${tracks.length}`);
     }
     void plugin()?.setQueue({ tracks, repeatOne: mode === 'one' }).catch(error => {
-        if (selection && selection.sentQueue === sent) selection.sentQueue = undefined;
+        if (sentQueue === sent) sentQueue = undefined;
         reportCommandError(error);
     });
 }

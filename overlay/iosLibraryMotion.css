@@ -5,6 +5,34 @@ html[data-folia-ios] .lattice-queue-root::after {
     content: none;
 }
 
+/* Project the final box to its current visual size. Use a uniform scale
+   for artwork (cover) and type (contain), anchored at their own corners. */
+.lattice-poster[data-ios-project] {
+    --poster-sx: calc(var(--poster-w) / var(--target-w));
+    --poster-sy: calc(var(--poster-h) / var(--target-h));
+    --poster-text: min(1, var(--poster-sx), var(--poster-sy));
+    --poster-cover: max(var(--poster-sx), var(--poster-sy));
+    background-size: 0 0;
+}
+
+.lattice-poster[data-ios-project] > .ios-poster-art {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image: inherit;
+    background-position: center;
+    background-size: cover;
+    scale: calc(var(--poster-cover) / var(--poster-sx)) calc(var(--poster-cover) / var(--poster-sy));
+}
+
+.lattice-poster[data-ios-project] > :is(.lattice-poster-copy, .lattice-poster-controls, .lattice-poster-badge, .lattice-quick) {
+    scale: calc(var(--poster-text) / var(--poster-sx)) calc(var(--poster-text) / var(--poster-sy));
+    transform-origin: left bottom;
+}
+
+.lattice-poster[data-ios-project] > .lattice-poster-badge { transform-origin: left top; }
+.lattice-poster[data-ios-project] > .lattice-quick { transform-origin: right top; }
+
 /* Use theme colors for the narrow gap in a solid Bravais wall and the
    automatic queue after repeated reloads. Player controls keep their scene. */
 [data-ios-static-seam],
